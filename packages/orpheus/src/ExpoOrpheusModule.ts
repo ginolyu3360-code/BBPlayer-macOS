@@ -160,12 +160,24 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	/** Android 创建播放器时是否应用已保存的响度标准化增益。 */
 	audioQuality: 'aac' | 'lossless' | 'dolby'
 	getStreamInfo(): Promise<{
+		hasTrack: boolean
+		isPlaying: boolean
 		mime: string
 		codec: string
 		sampleRate: number
 		bitrate: number
 		channels: number
 		fallback: boolean
+		requestedQuality: 'aac' | 'lossless' | 'dolby' | null
+		fallbackReason: 'playback_error' | 'aac_instead_of_requested' | null
+		decoder: string | null
+		outputMode: 'pcm' | 'passthrough' | 'offload' | null
+		outputEncoding: string | null
+		outputSampleRate: number
+		outputChannels: number
+		expectedRoutes: string[]
+		equalizerEnabled: boolean
+		equalizerStatus: number
 	}>
 	getEqualizer(): { enabled: boolean; gains: number[]; status: number }
 	setEqualizer(enabled: boolean, gains: number[]): void

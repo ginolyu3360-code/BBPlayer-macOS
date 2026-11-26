@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import expo.modules.orpheus.audio.AudioPlaybackDiagnostics
 import expo.modules.orpheus.audio.EqualizerAudioProcessor
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -261,6 +262,9 @@ class OrpheusMusicService : MediaLibraryService() {
      */
     @OptIn(UnstableApi::class)
     private var equalizerProcessor: EqualizerAudioProcessor? = null
+    @OptIn(UnstableApi::class)
+    internal var audioDiagnostics = AudioPlaybackDiagnostics()
+        private set
 
     internal fun tryFallbackAudio(error: androidx.media3.common.PlaybackException): Boolean {
         if (error.errorCode !in 3000..4999) return false
@@ -340,6 +344,7 @@ class OrpheusMusicService : MediaLibraryService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
+        audioDiagnostics = AudioPlaybackDiagnostics().also { player?.addAnalyticsListener(it) }
 
         shuffleManager = ShuffleManager { player }
 

@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import AudioDiagnostics from '@/components/AudioDiagnostics'
 import AudioQualitySettings from '@/components/AudioQualitySettings'
 import { MenuView } from '@/components/common/FunctionalMenu'
 import IconButton from '@/components/common/IconButton'
@@ -114,6 +115,7 @@ export default function PlaybackSettingsPage() {
 
 				<AudioQualitySettings />
 				<EqualizerSettings />
+				<AudioDiagnostics />
 
 				<SettingsSectionTitle title='启动时行为' />
 				<View style={styles.settingRow}>

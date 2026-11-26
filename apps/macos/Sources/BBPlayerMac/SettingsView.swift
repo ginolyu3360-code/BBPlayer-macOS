@@ -11,7 +11,7 @@ struct SettingsView: View {
                     ForEach(AudioQuality.allCases, id: \.self) { quality in Text(quality.label).tag(quality) }
                 }
                 Text("更改在下次加载网络歌曲时生效；账号、来源或解码器不支持时回退 AAC。已有下载按原规格播放。").font(.caption).foregroundStyle(.secondary)
-                if let reason = model.player.streamInfo?.fallbackReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+                AudioDiagnosticsView(model: model)
                 Toggle("根据 B 站响度元数据均衡音量", isOn: $model.player.preferences.normalization)
                 Text("缺少响度数据时保持原始音量；优先使用最高可用常规 AAC。").font(.caption).foregroundStyle(.secondary)
                 Toggle("启动后自动播放恢复的队列", isOn: $model.player.preferences.autoplay)

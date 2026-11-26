@@ -41,6 +41,8 @@ Highest available ordinary AAC remains the default. Optional lossless or Dolby p
 
 The optional ten-band equalizer is disabled by default. It supports 31/62/125/250/500/1000/2000/4000/8000/16000 Hz, ±12 dB, flat/bass/voice/bright presets and custom gains. Coefficients and bypass changes are smoothed, with headroom based on combined filter response. Unsupported formats keep unprocessed audio. Android prohibits compressed bypass/offload while EQ is enabled. macOS handles supported Float32 tap formats with up to eight channels; Android handles PCM16/Float32 with up to eight channels. Bands beyond the current Nyquist limit are bypassed. Live device behavior has not yet been accepted.
 
+Open Audio Diagnostics in playback settings while a track is playing. Android reports the current input, the initialized decoder and output format, and the system's expected media route where available. macOS reports the selected stream, the system's default output, and equalizer status. Select Refresh after changing tracks or output devices to read the latest information.
+
 The Mac mini player uses the same engine and queue, with seek, volume, pinning, expandable queue and display-bound recovery. Open it from the playback menu or menu bar (Command–Shift–M). Android retains its in-app minibar and existing notification/lock-screen integration; no additional system-overlay mini-player permission is introduced.
 
 Lyric appearance settings provide size, spacing, translation proportions, highlighting, edge masking, clear/compact/large presets, preview and reset. Appearance stays local to each device; timed lyric content remains source-specific.

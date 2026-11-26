@@ -13,6 +13,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -30,6 +31,7 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.typedarray.Float32Array
+import expo.modules.orpheus.audio.expectedMediaRoutes
 import expo.modules.orpheus.util.DirectoryPickerContract
 import expo.modules.orpheus.exception.ControllerNotInitializedException
 import expo.modules.orpheus.manager.CoverDownloadManager
@@ -345,16 +347,50 @@ class ExpoOrpheusModule : Module() {
 
         AsyncFunction("getStreamInfo") Coroutine { ->
             withContext(Dispatchers.Main.immediate) {
-            val player = OrpheusMusicService.instance?.player
-            val format = player?.audioFormat
-            val uri = player?.currentMediaItem?.localConfiguration?.uri
-            val requestedPremium = uri?.getQueryParameter("hires") == "1" || uri?.getQueryParameter("dolby") == "1"
-            val alreadyFallback = uri?.getQueryParameter("fallback") == "1"
-            val mime = format?.sampleMimeType ?: ""
-            mapOf("mime" to mime, "codec" to (format?.codecs ?: ""), "sampleRate" to (format?.sampleRate ?: -1),
-                "bitrate" to (format?.bitrate ?: -1), "channels" to (format?.channelCount ?: -1),
-                "fallback" to (alreadyFallback || (requestedPremium && mime == "audio/mp4a-latm")))
-        }
+                val service = OrpheusMusicService.instance
+                val playback = service?.player
+                val format = playback?.audioFormat
+                val uri = playback?.currentMediaItem?.localConfiguration?.uri
+                    ?.takeIf { it.scheme == "orpheus" && it.host == "bilibili" }
+                val requested = when {
+                    uri?.getQueryParameter("dolby") == "1" -> "dolby"
+                    uri?.getQueryParameter("hires") == "1" -> "lossless"
+                    uri != null && uri.getQueryParameter("fallback") != "1" -> "aac"
+                    else -> null
+                }
+                val mime = format?.sampleMimeType.orEmpty()
+                val fallbackReason = when {
+                    uri?.getQueryParameter("fallback") == "1" -> "playback_error"
+                    (requested == "dolby" || requested == "lossless") && mime == MimeTypes.AUDIO_AAC ->
+                        "aac_instead_of_requested"
+                    else -> null
+                }
+                val diagnostics = service?.audioDiagnostics?.takeIf { playback?.playbackState != Player.STATE_IDLE }
+                val output = diagnostics?.output
+                val expectedRoutes = if (service != null && playback != null) {
+                    expectedMediaRoutes(service, playback.audioAttributes.audioAttributesV21.audioAttributes)
+                } else emptyList()
+                mapOf(
+                    "hasTrack" to (playback?.currentMediaItem != null),
+                    "isPlaying" to (playback?.isPlaying == true),
+                    "mime" to mime,
+                    "codec" to format?.codecs.orEmpty(),
+                    "sampleRate" to (format?.sampleRate ?: -1),
+                    "bitrate" to (format?.bitrate ?: -1),
+                    "channels" to (format?.channelCount ?: -1),
+                    "requestedQuality" to requested,
+                    "fallback" to (fallbackReason != null),
+                    "fallbackReason" to fallbackReason,
+                    "decoder" to diagnostics?.decoder,
+                    "outputMode" to output?.mode,
+                    "outputEncoding" to output?.encodingLabel,
+                    "outputSampleRate" to (output?.sampleRate ?: -1),
+                    "outputChannels" to (output?.channels ?: -1),
+                    "expectedRoutes" to expectedRoutes,
+                    "equalizerEnabled" to GeneralStorage.equalizer().enabled,
+                    "equalizerStatus" to (service?.equalizerStatus() ?: 0),
+                )
+            }
         }
 
         Function("getEqualizer") {
