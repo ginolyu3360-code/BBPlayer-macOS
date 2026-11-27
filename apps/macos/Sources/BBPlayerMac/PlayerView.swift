@@ -1,57 +1,19 @@
+import AppKit
 import BBPlayerCore
 import SwiftUI
 
-struct MiniPlayerBar: View {
-    @Bindable var model: AppModel
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        VStack(spacing: 0) {
-            ProgressView(value: model.player.position, total: max(1, model.player.duration)).tint(MD.accent).scaleEffect(y: 0.5)
-            HStack(spacing: 14) {
-                Artwork(url: model.player.currentTrack?.coverURL, radius: 10).frame(width: 52, height: 52).onTapGesture { model.showPlayer.toggle() }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.player.currentTrack?.title ?? "还没有播放歌曲").font(.headline).lineLimit(1)
-                    Text(model.player.currentTrack?.artist ?? "双击歌曲开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).onTapGesture { model.showPlayer.toggle() }
-                CircleControl(symbol: "backward.end.fill", label: "上一首") { model.player.previous() }
-                CircleControl(symbol: model.player.isPlaybackRequested ? "pause.fill" : "play.fill", label: "播放 / 暂停", active: true) { model.player.toggle() }
-                CircleControl(symbol: "forward.end.fill", label: "下一首") { model.player.next() }
-                Image(systemName: "speaker.wave.2").foregroundStyle(.secondary)
-                Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 85).accessibilityLabel("音量")
-                CircleControl(symbol: "text.line.first.and.arrowtriangle.forward", label: "播放队列") { model.showQueue = true }
-            }.padding(.horizontal, 22).padding(.vertical, 13)
-        }.background { ZStack {
-            MD.surface(scheme)
-            if model.mainWindowVisible, let url = model.themes.active?.asset(remote: model.themes.variant?.properties["tail_bg"]) { AnimatedAsset(url: url).scaledToFill().clipped().opacity(0.55).allowsHitTesting(false) }
-        } }
-    }
-}
 struct PlayerView: View {
     @Bindable var model: AppModel
-    @State private var lyricSearch = ""
-    @State private var manualText = ""
-    @State private var showMatch = false
     @AppStorage("danmaku-enabled") private var danmakuEnabled = false
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                if model.player.preferences.fluidBackground && model.mainWindowVisible {
-                    TimelineView(.animation(minimumInterval: 1 / 20, paused: !model.player.isPlaying)) { time in
-                        let phase = time.date.timeIntervalSinceReferenceDate / 9
-                        Canvas { context, size in
-                            context.addFilter(.blur(radius: 60))
-                            for i in 0..<3 {
-                                let x = size.width * (0.5 + 0.34 * sin(phase + Double(i) * 2))
-                                let y = size.height * (0.5 + 0.3 * cos(phase * 0.7 + Double(i)))
-                                context.fill(Path(ellipseIn: CGRect(x: x - 150, y: y - 150, width: 300, height: 300)), with: .color([MD.accent, .purple, .cyan][i].opacity(scheme == .dark ? 0.16 : 0.10)))
-                            }
-                        }
-                    }.allowsHitTesting(false)
-                }
+                PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
+                                 animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying)
                 HStack(spacing: 30) {
-                    VStack(spacing: 18) {
-                        Artwork(url: model.player.currentTrack?.coverURL, radius: 24).aspectRatio(1, contentMode: .fit).frame(maxWidth: 310).shadow(color: .black.opacity(0.12), radius: 20, y: 10)
+                    VStack(spacing: 10) {
+                        Artwork(url: model.player.currentTrack?.coverURL, radius: 24).aspectRatio(1, contentMode: .fit).frame(width: min(260, max(90, min(geo.size.width * 0.35, geo.size.height - 175)))).shadow(color: .black.opacity(0.12), radius: 20, y: 10)
                         VStack(spacing: 7) { Text(model.player.currentTrack?.title ?? "选择一首歌").font(.title3.bold()).lineLimit(2); Text(model.player.currentTrack?.artist ?? "BBPlayer").foregroundStyle(.secondary).lineLimit(1) }.multilineTextAlignment(.center)
                         if let info = model.player.streamInfo { Text(info.summary).font(.caption).foregroundStyle(.secondary).help("当前实际选用的音轨规格") }
                         if model.player.preferences.spectrum {
@@ -62,10 +24,8 @@ struct PlayerView: View {
                                     let height = max(2, CGFloat(bars[i]) * size.height)
                                     context.fill(Path(roundedRect: CGRect(x: CGFloat(i) * width, y: size.height - height, width: max(1, width - 2), height: height), cornerRadius: 2), with: .color(MD.accent.opacity(0.75)))
                                 }
-                            }.frame(height: 42).accessibilityLabel("实时音频频谱")
+                            }.frame(height: 24).accessibilityLabel("实时音频频谱")
                         }
-                        timeline
-                        controls
                         HStack {
                             Menu("\(model.player.snapshot.rate, specifier: "%.2g")×") { ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { rate in Button("\(rate, specifier: "%.2g")×") { model.player.setRate(rate) } } }
                             Menu { Button("取消定时") { model.player.setSleepTimer(minutes: nil) }; ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in Button("\(minutes) 分钟后停止") { model.player.setSleepTimer(minutes: Double(minutes)) } } } label: { Label(model.player.sleepEnd == nil ? "定时" : "已定时", systemImage: "moon.zzz") }
@@ -73,39 +33,42 @@ struct PlayerView: View {
                         }.menuStyle(.borderlessButton)
                         if let message = model.player.errorMessage { Text(message).font(.caption).foregroundStyle(.red).lineLimit(3) }
                     }.frame(width: min(350, geo.size.width * 0.46))
-                    VStack {
-                        LyricScrollView(model: model)
-                        HStack {
-                            Button("匹配歌词") { lyricSearch = model.player.currentTrack?.title ?? ""; showMatch = true }
-                            Spacer()
-                            Button("−0.1s") { model.adjustLyricOffset(-0.1) }
-                            Text("\(model.player.lyrics.offset + model.player.preferences.lyricOffset, specifier: "%+.1f")s").font(.caption.monospacedDigit())
-                            Button("+0.1s") { model.adjustLyricOffset(0.1) }
-                        }.font(.caption).buttonStyle(.borderless)
-                    }.frame(maxWidth: .infinity)
-                }.padding(30)
+                    LyricsPanel(model: model, spacious: true)
+                        .frame(maxWidth: .infinity)
+                }.padding(.horizontal, 18).padding(.vertical, 12)
                 if danmakuEnabled && model.mainWindowVisible { DanmakuOverlay(model: model) }
             }
         }.overlay(alignment: .topTrailing) { DanmakuControls().padding(10) }
+    }
+}
+
+struct LyricsPanel: View {
+    @Bindable var model: AppModel
+    var spacious = false
+    @State private var lyricSearch = ""
+    @State private var manualText = ""
+    @State private var showMatch = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            LyricScrollView(model: model, spacious: spacious)
+            HStack(spacing: 7) {
+                Button("匹配歌词") {
+                    lyricSearch = model.player.currentTrack?.title ?? ""
+                    showMatch = true
+                }.disabled(model.player.currentTrack == nil)
+                Spacer()
+                Button("−0.1s") { model.adjustLyricOffset(-0.1) }.accessibilityLabel("歌词偏移减 0.1 秒")
+                Text("\(model.player.lyrics.offset + model.player.preferences.lyricOffset, specifier: "%+.1f")s")
+                    .font(.caption.monospacedDigit())
+                Button("+0.1s") { model.adjustLyricOffset(0.1) }.accessibilityLabel("歌词偏移加 0.1 秒")
+            }
+            .buttonStyle(.borderless).padding(10)
+            .disabled(model.player.currentTrack == nil)
+        }
         .sheet(isPresented: $showMatch) { matchSheet }
     }
-    private var timeline: some View {
-        VStack(spacing: 4) {
-            Slider(value: Binding(get: { model.player.position }, set: { model.player.seek(to: $0) }), in: 0...max(1, model.player.duration)).accessibilityLabel("播放进度")
-            HStack { Text(MD.time(model.player.position)); Spacer(); if model.player.isLoading { ProgressView().controlSize(.mini) }; Text(MD.time(model.player.duration)) }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }
-    }
-    private var controls: some View {
-        HStack(spacing: 6) {
-            CircleControl(symbol: "shuffle", label: "随机播放", active: model.player.snapshot.shuffled) { model.player.toggleShuffle() }
-            CircleControl(symbol: "gobackward.15", label: "后退 15 秒") { model.player.jump(-15) }
-            CircleControl(symbol: "backward.end.fill", label: "上一首") { model.player.previous() }
-            CircleControl(symbol: model.player.isPlaybackRequested ? "pause.fill" : "play.fill", label: "播放 / 暂停", large: true) { model.player.toggle() }
-            CircleControl(symbol: "forward.end.fill", label: "下一首") { model.player.next() }
-            CircleControl(symbol: "goforward.15", label: "前进 15 秒") { model.player.jump(15) }
-            CircleControl(symbol: model.player.snapshot.repeatMode == .track ? "repeat.1" : "repeat", label: "循环模式", active: model.player.snapshot.repeatMode != .off) { let all: [RepeatMode] = [.off, .queue, .track]; model.player.setRepeat(all[(all.firstIndex(of: model.player.snapshot.repeatMode)! + 1) % 3]) }
-        }
-    }
+
     private var matchSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack { Text("手动匹配歌词").font(.title2.bold()); Spacer(); Button("完成") { showMatch = false } }
@@ -119,38 +82,257 @@ struct PlayerView: View {
 }
 struct LyricScrollView: View {
     @Bindable var model: AppModel
+    var spacious = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var presentation: LyricPresentation { (model.player.preferences.lyricPresentation ?? LyricPresentation()).normalized }
     private var position: Double { model.player.position + model.player.preferences.lyricOffset }
     private var index: Int? { model.player.lyrics.index(at: position) }
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: presentation.spacing) {
-                    if model.player.lyrics.lines.isEmpty { ContentUnavailableView("暂无歌词", systemImage: "text.quote", description: Text(model.lyricMessage ?? "正在寻找歌词，也可以手动匹配。")).frame(maxWidth: .infinity, minHeight: 220) }
-                    ForEach(Array(model.player.lyrics.lines.enumerated()), id: \.offset) { i, line in
-                        VStack(alignment: .leading, spacing: 6) {
-                            WordLine(line: line, position: position + model.player.lyrics.offset, active: i == index, accent: presentation.accent).font(.system(size: presentation.fontSize * (i == index ? 1 : 0.84), weight: .bold))
-                            if model.player.preferences.showRomanization, let roman = line.romanization { Text(roman).font(.system(size: presentation.fontSize * presentation.translationRatio)).foregroundStyle(.secondary) }
-                            if model.player.preferences.showTranslation, let translation = line.translation { Text(translation).font(.system(size: presentation.fontSize * presentation.translationRatio)).foregroundStyle(.secondary) }
-                        }.opacity(i == index ? 1 : 0.42).frame(maxWidth: .infinity, alignment: .leading).id(i).contentShape(Rectangle()).onTapGesture { model.player.seek(to: max(0, line.start - model.player.lyrics.offset - model.player.preferences.lyricOffset)) }
+        GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if model.player.lyrics.lines.isEmpty {
+                        ContentUnavailableView("暂无歌词", systemImage: "text.quote",
+                                               description: Text(model.lyricMessage ?? "选择歌曲后可手动匹配歌词。"))
+                            .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: spacious ? presentation.spacing : min(10, presentation.spacing)) {
+                            ForEach(Array(model.player.lyrics.lines.enumerated()), id: \.offset) { i, line in
+                                Button { seek(line) } label: { lyric(line, active: i == index) }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(i == index ? .isSelected : [])
+                                    .id(i)
+                            }
+                        }
+                        .padding(.vertical, max(12, (geometry.size.height - fontSize * 2) / 2))
+                        .padding(.horizontal, 12)
                     }
-                }.padding(.vertical, 80).padding(.horizontal, 12)
-            }.mask(LinearGradient(colors: presentation.edgeMask ? [.clear,.black,.black,.clear] : [.black,.black,.black,.black], startPoint: .top, endPoint: .bottom)).scrollIndicators(.hidden).onChange(of: index) { _, value in if let value { withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(value, anchor: .center) } } }
+                }
+                .mask { lyricMask }
+                .onChange(of: index, initial: true) { _, value in
+                    guard let value else { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) { proxy.scrollTo(value, anchor: .center) }
+                }
+            }
         }
     }
+
+    private var fontSize: Double { spacious ? presentation.fontSize : min(18, presentation.fontSize) }
+
+    private func lyric(_ line: LyricLine, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            WordLine(line: line, position: position + model.player.lyrics.offset, active: active, accent: presentation.accent)
+                .font(.system(size: fontSize * (active ? 1 : 0.85), weight: active ? .bold : .medium))
+            if model.player.preferences.showRomanization, let roman = line.romanization {
+                Text(roman).font(.system(size: fontSize * presentation.translationRatio)).foregroundStyle(.secondary)
+            }
+            if model.player.preferences.showTranslation, let translation = line.translation {
+                Text(translation).font(.system(size: fontSize * presentation.translationRatio)).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var lyricMask: some View {
+        if presentation.edgeMask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 16)
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
+            }
+        } else {
+            Color.black
+        }
+    }
+
+    private func seek(_ line: LyricLine) {
+        model.player.seek(to: max(0, line.start - model.player.lyrics.offset - model.player.preferences.lyricOffset))
+    }
 }
+
 struct WordLine: View {
     let line: LyricLine
     let position: Double
     let active: Bool
     var accent = true
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         if line.words.isEmpty || !active { Text(line.text).foregroundStyle(active ? Color.primary : .secondary) }
         else {
             line.words.reduce(Text("")) { result, word in
                 let fraction = max(0, min(1, (position - word.start) / max(0.01, word.end - word.start)))
-                return result + Text(word.text).foregroundColor(fraction >= 1 ? .primary : fraction > 0 ? (accent ? MD.accent : .primary) : .secondary.opacity(0.55))
+                return result + Text(word.text).foregroundColor(fraction >= 1 ? .primary : fraction > 0 ? (accent ? MD.controlAccent(scheme) : .primary) : .secondary.opacity(0.55))
             }
+        }
+    }
+}
+
+enum PlaybackPanel: Hashable {
+    case queue, lyrics
+
+    var title: String { self == .queue ? "播放队列" : "歌词" }
+    var symbol: String { self == .queue ? "list.bullet" : "quote.bubble" }
+}
+
+struct PlaybackBar<PanelContent: View>: View {
+    @Bindable var model: AppModel
+    let panel: PlaybackPanel?
+    let inlinePanel: Bool
+    let panelFocus: FocusState<PlaybackPanel?>.Binding
+    let toggle: (PlaybackPanel) -> Void
+    let close: (PlaybackPanel) -> Void
+    let panelContent: (PlaybackPanel) -> PanelContent
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let player = model.player
+        HStack(spacing: 15) {
+            Button { model.showPlayer.toggle() } label: {
+                HStack(spacing: 10) {
+                    Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 42, height: 42)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(player.currentTrack?.title ?? "还没有播放歌曲").font(.headline).lineLimit(1)
+                        Text(player.currentTrack?.artist ?? "双击歌曲开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 130, idealWidth: 210, maxWidth: 300)
+            .help("正在播放")
+            .accessibilityLabel("正在播放：\(player.currentTrack?.title ?? "无歌曲")")
+
+            VStack(spacing: 4) {
+                HStack(spacing: 8) {
+                    CircleControl(symbol: "shuffle", label: "随机播放", active: player.snapshot.shuffled) { player.toggleShuffle() }
+                    CircleControl(symbol: "backward.end.fill", label: "上一首") { player.previous() }
+                    CircleControl(symbol: player.isPlaybackRequested ? "pause.fill" : "play.fill", label: player.isPlaybackRequested ? "暂停" : "播放", prominent: true) { player.toggle() }
+                    CircleControl(symbol: "forward.end.fill", label: "下一首") { player.next() }
+                    CircleControl(symbol: player.snapshot.repeatMode == .track ? "repeat.1" : "repeat", label: repeatLabel, active: player.snapshot.repeatMode != .off) {
+                        switch player.snapshot.repeatMode {
+                        case .off: player.setRepeat(.queue)
+                        case .queue: player.setRepeat(.track)
+                        case .track: player.setRepeat(.off)
+                        }
+                    }
+                }.disabled(player.currentTrack == nil)
+                PlaybackTimeline(model: model)
+            }.frame(minWidth: 240, maxWidth: 600)
+
+            HStack(spacing: 6) {
+                Image(systemName: "speaker.wave.2").foregroundStyle(.secondary).accessibilityHidden(true)
+                Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 68).accessibilityLabel("音量")
+                panelButton(.lyrics).disabled(model.showPlayer)
+                panelButton(.queue)
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 8)
+        .background(MD.surface(scheme))
+    }
+
+    private var repeatLabel: String {
+        switch model.player.snapshot.repeatMode {
+        case .off: "循环关闭"
+        case .queue: "列表循环"
+        case .track: "单曲循环"
+        }
+    }
+
+    private func panelButton(_ item: PlaybackPanel) -> some View {
+        Button { toggle(item) } label: {
+            Image(systemName: item.symbol)
+                .frame(width: 32, height: 32)
+                .background(panel == item ? MD.container(scheme) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focused(panelFocus, equals: item)
+        .help(item.title).accessibilityLabel(item.title)
+        .accessibilityAddTraits(panel == item ? .isSelected : [])
+        .popover(isPresented: Binding(get: { !inlinePanel && panel == item }, set: { visible in
+            if !visible && !inlinePanel { close(item) }
+        }), arrowEdge: .top) {
+            panelContent(item)
+                .frame(width: 330, height: 430)
+                .onExitCommand { close(item) }
+        }
+    }
+}
+
+struct PlaybackTimeline: View {
+    @Bindable var model: AppModel
+    @State private var scrub: Double?
+    @State private var scrubTrackID: String?
+
+    var body: some View {
+        let player = model.player
+        let trackID = player.currentTrack?.id
+        let duration = player.duration.isFinite ? max(0, player.duration) : 0
+        let upperBound = max(1, duration)
+        HStack(spacing: 8) {
+            Text(MD.time(scrub ?? player.position)).accessibilityHidden(true)
+            Slider(value: Binding(get: {
+                let position = scrub ?? player.position
+                return position.isFinite ? min(upperBound, max(0, position)) : 0
+            }, set: { value in
+                if scrub != nil {
+                    if scrubTrackID == trackID { scrub = value }
+                } else {
+                    player.seek(to: value)
+                }
+            }), in: 0...upperBound, onEditingChanged: { editing in
+                if editing {
+                    scrubTrackID = trackID
+                    scrub = player.position
+                } else {
+                    if let scrub, scrubTrackID == trackID { player.seek(to: scrub) }
+                    scrub = nil
+                    scrubTrackID = nil
+                }
+            })
+            .controlSize(.small).disabled(duration <= 0)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue("\(MD.time(scrub ?? player.position)) / \(MD.time(duration))")
+            Text(MD.time(duration)).accessibilityHidden(true)
+        }
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+}
+
+private struct PlaybackBackdrop: View {
+    let url: URL?
+    let animated: Bool
+    @State private var image: NSImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                MD.background(scheme)
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .blur(radius: 45)
+                        .opacity(scheme == .dark ? 0.24 : 0.19)
+                }
+                if animated && !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1 / 12)) { frame in
+                        let position = 0.5 + 0.23 * sin(frame.date.timeIntervalSinceReferenceDate / 6)
+                        RadialGradient(colors: [MD.accent.opacity(0.14), .clear], center: UnitPoint(x: position, y: 0.5),
+                                       startRadius: 8, endRadius: 380)
+                    }
+                }
+            }.clipped()
+        }
+        .accessibilityHidden(true).allowsHitTesting(false)
+        .task(id: url) {
+            image = nil
+            guard let url else { return }
+            let loaded = try? await ArtworkLoader.shared.image(url)
+            if !Task.isCancelled { image = loaded }
         }
     }
 }

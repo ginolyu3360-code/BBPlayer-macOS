@@ -1,12 +1,13 @@
 import Foundation
 
 public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
-    case search, playlists, favorites, collections, multipart, following, watchLater, downloads, history, profile, themes, settings, localFiles
+    case home, search, playlists, favorites, collections, multipart, following, watchLater, downloads, history, profile, localFiles
     public var id: String { rawValue }
     public var title: String {
         switch self {
+        case .home: "我的音乐"
         case .search: "搜索"
-        case .playlists: "播放列表"
+        case .playlists: "歌单"
         case .favorites: "收藏夹"
         case .collections: "合集"
         case .multipart: "分 P"
@@ -15,13 +16,12 @@ public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
         case .downloads: "下载"
         case .history: "听歌记录"
         case .profile: "我的"
-        case .themes: "主题装扮"
-        case .settings: "设置"
         case .localFiles: "本地音乐"
         }
     }
     public var symbol: String {
         switch self {
+        case .home: "music.note.house"
         case .search: "magnifyingglass"
         case .playlists: "music.note.list"
         case .favorites: "star.square.on.square"
@@ -32,8 +32,6 @@ public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
         case .downloads: "arrow.down.circle"
         case .history: "chart.bar"
         case .profile: "person.crop.circle"
-        case .themes: "paintpalette"
-        case .settings: "gearshape"
         case .localFiles: "music.note.house"
         }
     }

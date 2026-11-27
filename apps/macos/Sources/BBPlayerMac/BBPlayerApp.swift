@@ -10,8 +10,9 @@ import SwiftUI
         WindowGroup("BBPlayer", id: "main") {
             Group {
                 if let model {
-                    if let url = QAOptions.renderer { RendererCheckView(url: url) }
-                    else { RootView(model: model).environment(model).onAppear { QAOptions.report(["event": "interactive", "timestamp": Date().timeIntervalSince1970]) } }
+                    RootView(model: model).environment(model).onAppear {
+                        QAOptions.report(["event": "interactive", "timestamp": Date().timeIntervalSince1970])
+                    }
                 }
                 else if let startupError { ContentUnavailableView("无法打开音乐库", systemImage: "externaldrive.badge.exclamationmark", description: Text(startupError)).padding() }
                 else { ProgressView("打开音乐库…") }
@@ -21,9 +22,13 @@ import SwiftUI
             .background(WindowObserver { window in delegate.mainWindow = window; delegate.model = model })
         }
         .defaultSize(width: 1120, height: 740)
-        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .textEditing) {
+                Button("搜索歌曲") { model?.searchFocusRequest += 1 }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .disabled(model == nil || model?.isRestoringLibrary == true)
+            }
             CommandMenu("播放") {
                 Button("迷你播放器") { model?.compactPlayer.toggle() }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(model == nil)
                 Button("播放 / 暂停") { model?.player.toggle() }.keyboardShortcut(.space, modifiers: [.command, .shift])
@@ -31,6 +36,13 @@ import SwiftUI
                 Button("下一首") { model?.player.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
                 Button("快退 15 秒") { model?.player.jump(-15) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 Button("快进 15 秒") { model?.player.jump(15) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            }
+        }
+        Settings {
+            if let model {
+                SettingsView(model: model)
+                    .tint(MD.accent)
+                    .preferredColorScheme(model.appearanceScheme)
             }
         }
         MenuBarExtra("BBPlayer", systemImage: "music.note") {
@@ -117,21 +129,9 @@ enum QAOptions {
     }
     static var enabled: Bool { value("--qa-root") != nil }
     static var dataRoot: URL? { value("--qa-root").map { URL(fileURLWithPath: $0, isDirectory: true) } }
-    static var renderer: URL? { enabled ? value("--qa-renderer").map { URL(fileURLWithPath: $0) } : nil }
     static var scene: String { value("--qa-scene") ?? "hidden" }
     static func report(_ payload: [String: Any]) {
         guard enabled, let path = value("--qa-report"), let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return }
         try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
-    }
-}
-struct RendererCheckView: View {
-    let url: URL
-    @State private var failed = false
-    @State private var status = "loading"
-    var body: some View {
-        VStack {
-            SVGAView(url: url, failed: $failed, status: { status = $0; QAOptions.report(["event": $0, "timestamp": Date().timeIntervalSince1970]) }).frame(width: 480, height: 480)
-            Text(failed ? "Renderer failed" : status)
-        }.padding(30)
     }
 }

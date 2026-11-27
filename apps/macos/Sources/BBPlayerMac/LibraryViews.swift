@@ -3,28 +3,41 @@ import SwiftUI
 
 struct QueueView: View {
     @Bindable var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        VStack {
-            HStack { Text("播放队列 · \(model.player.snapshot.queue.count)").font(.title2.bold()); Spacer(); Button("完成") { dismiss() } }.padding(20)
+        let player = model.player
+        if player.snapshot.queue.isEmpty {
+            ContentUnavailableView("播放队列为空", systemImage: "list.bullet",
+                                   description: Text("播放歌曲，或从歌曲菜单加入队列。"))
+        } else {
             List {
-                ForEach(Array(model.player.snapshot.queue.enumerated()), id: \.offset) { index, track in
-                    HStack {
-                        Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).help("拖动调整播放顺序")
-                        Image(systemName: index == model.player.snapshot.index ? "speaker.wave.2.fill" : "music.note").foregroundStyle(MD.accent)
-                        VStack(alignment: .leading) { Text(track.title).lineLimit(1); Text(track.artist).font(.caption).foregroundStyle(.secondary) }.contentShape(Rectangle()).onTapGesture(count: 2) { model.player.skip(to: index) }
-                        Spacer()
-                        Button { model.player.moveQueue(from: index, to: max(0, index - 1)) } label: { Image(systemName: "arrow.up") }.disabled(index == 0)
-                        Button { model.player.moveQueue(from: index, to: min(model.player.snapshot.queue.count - 1, index + 1)) } label: { Image(systemName: "arrow.down") }.disabled(index == model.player.snapshot.queue.count - 1)
-                        Button { model.player.removeFromQueue(at: index) } label: { Image(systemName: "xmark") }
-                    }.buttonStyle(.borderless).padding(.vertical, 5)
+                ForEach(Array(player.snapshot.queue.enumerated()), id: \.offset) { index, track in
+                    let current = index == player.snapshot.index
+                    HStack(spacing: 8) {
+                        Image(systemName: current ? "speaker.wave.2.fill" : "line.3.horizontal")
+                            .frame(width: 18)
+                            .accessibilityLabel(current ? "正在播放" : "拖动调整顺序")
+                        Button { player.skip(to: index) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title).lineLimit(1)
+                                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                        Menu {
+                            Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
+                            Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
+                            Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
+                        } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("队列操作")
+                    }.padding(.vertical, 4)
                 }.onMove { offsets, destination in
-                    model.player.moveQueue(fromOffsets: offsets, toOffset: destination)
+                    player.moveQueue(fromOffsets: offsets, toOffset: destination)
                 }
-            }
-        }.frame(width: 600, height: 520)
+            }.listStyle(.plain).scrollContentBackground(.hidden)
+        }
     }
 }
+
 struct DownloadsView: View {
     @Bindable var model: AppModel
     var body: some View {
@@ -266,5 +279,178 @@ struct ImportSearchView: View {
         error = nil
         searching = true
         generation += 1
+    }
+}
+
+struct SelectableTrackList: View {
+    @Bindable var model: AppModel
+    let tracks: [Track]
+    var selectionScope = ""
+    let play: (Track) -> Void
+    var editLocal: ((Track) -> Void)?
+    @State private var selection: Set<String> = []
+    @State private var replacement: TrackReplacement?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !selection.isEmpty {
+                HStack {
+                    Text("已选 \(selection.count) 首").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Menu("所选操作") { actions(selected(selection)) }
+                        .menuStyle(.borderlessButton).fixedSize()
+                }.padding(.horizontal, 20).padding(.vertical, 6)
+            }
+            List(selection: $selection) {
+                ForEach(tracks) { track in
+                    trackLabel(track).tag(track.id)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .contextMenu(forSelectionType: String.self) { ids in
+                actions(selected(ids))
+            } primaryAction: { ids in
+                if ids.count == 1, let track = selected(ids).first { play(track) }
+            }
+        }
+        .onChange(of: selectionScope) { _, _ in selection = [] }
+        .onChange(of: tracks.map(\.id)) { _, ids in selection.formIntersection(Set(ids)) }
+        .sheet(item: $replacement, onDismiss: { model.player.endPreview() }) { value in
+            SourceReplacementView(model: model, songID: value.id, original: value.track)
+        }
+    }
+
+    private func trackLabel(_ track: Track) -> some View {
+        HStack(spacing: 10) {
+            Artwork(url: track.coverURL, radius: 5).frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.body.weight(.medium)).lineLimit(1).help(track.title)
+                Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 10)
+            if track.id == model.player.currentTrack?.id {
+                Image(systemName: "speaker.wave.2.fill")
+                    .foregroundStyle(MD.controlAccent(scheme)).accessibilityLabel("正在播放")
+            }
+            Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }.padding(.vertical, 2)
+    }
+
+    private func selected(_ ids: Set<String>) -> [Track] {
+        tracks.filter { ids.contains($0.id) }
+    }
+
+    @ViewBuilder private func actions(_ selected: [Track]) -> some View {
+        if !selected.isEmpty {
+            if selected.count == 1, let track = selected.first {
+                Button("播放") { play(track) }
+            }
+            Button("下一首播放") {
+                if model.player.snapshot.queue.isEmpty { model.player.setQueue(selected) }
+                else { for track in selected.reversed() { model.player.enqueue(track, next: true) } }
+            }
+            Button("加入播放队列") { model.player.enqueue(selected) }
+            Menu("添加到歌单") {
+                ForEach(model.localPlaylists) { playlist in
+                    Button(playlist.title) { model.add(selected, to: playlist) }
+                }
+            }.disabled(model.localPlaylists.isEmpty)
+            let downloadable = selected.filter { $0.source == "bilibili" }
+            if !downloadable.isEmpty {
+                Button("下载离线音频") { model.downloads.add(downloadable) }
+            }
+            if selected.count == 1, let track = selected.first { trackActions(track) }
+        }
+    }
+
+    @ViewBuilder private func trackActions(_ track: Track) -> some View {
+        if track.source == "bilibili" {
+            let liked = (try? model.database.isLiked(trackID: track.id)) ?? false
+            Button(liked ? "取消喜欢" : "标记喜欢") {
+                do { try model.database.setLiked(!liked, track: track) }
+                catch { model.message = error.localizedDescription }
+            }
+            Button("展开分 P") { model.expandPages(track) }
+            if let song = try? model.database.songIdentity(sourceID: track.id) {
+                Button("替换音乐来源…") { replacement = TrackReplacement(id: song.id, track: track) }
+            }
+            if let url = URL(string: "https://www.bilibili.com/video/" + track.bvid) {
+                Link("在 B 站打开", destination: url)
+            }
+        } else if track.source == "local" {
+            if let editLocal { Button("编辑资料…") { editLocal(track) } }
+            Button("重新关联原文件…") { model.chooseLocalAudio(relinking: track) }
+        }
+        if let playlist = model.openedPlaylist, playlist.kind == "local" {
+            Divider()
+            if model.playlistSort == .manual, model.playlistQuery.isEmpty {
+                Button("在歌单中上移") { move(track, in: playlist, forward: false) }
+                Button("在歌单中下移") { move(track, in: playlist, forward: true) }
+            }
+            Button("从歌单移除", role: .destructive) { model.remove(track, from: playlist) }
+        }
+    }
+
+    private func move(_ track: Track, in playlist: Playlist, forward: Bool) {
+        do { try model.database.moveTrack(track.id, in: playlist.id, forward: forward); model.loadSection() }
+        catch { model.message = error.localizedDescription }
+    }
+}
+
+private struct TrackReplacement: Identifiable {
+    let id: UUID
+    let track: Track
+}
+struct TrackRow: View {
+    @Bindable var model: AppModel
+    let track: Track
+    let index: Int
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovered = false
+    @State private var replacementSongID: UUID?
+    @State private var liked = false
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(String(index)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 26)
+            Artwork(url: track.coverURL, radius: 8).frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 5) { Text(track.title).font(.system(size: 13, weight: .medium)).lineLimit(1); Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            Spacer(minLength: 10)
+            Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Button { model.player.enqueue(track, next: true) } label: { Image(systemName: "text.line.first.and.arrowtriangle.forward") }.buttonStyle(.plain).help("下一首播放").opacity(hovered ? 1 : 0)
+            Menu { actions } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).frame(width: 24)
+        }.padding(.horizontal, 10).padding(.vertical, 8)
+            .background(hovered ? MD.surface(scheme) : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle()).onTapGesture(count: 2) { model.play(track) }.onHover { hovered = $0 }.contextMenu { actions }
+            .onAppear { liked = (try? model.database.isLiked(trackID: track.id)) ?? false }
+            .sheet(isPresented: Binding(get: { replacementSongID != nil }, set: { if !$0 { replacementSongID = nil } }), onDismiss: { model.player.endPreview() }) {
+                if let replacementSongID { SourceReplacementView(model: model, songID: replacementSongID, original: track) }
+            }
+    }
+    private func move(in playlist: Playlist, forward: Bool) { do { try model.database.moveTrack(track.id, in: playlist.id, forward: forward); model.loadSection() } catch { model.message = error.localizedDescription } }
+    @ViewBuilder private var actions: some View {
+        Button("播放") { model.play(track) }
+        Button("下一首播放") { model.player.enqueue(track, next: true) }
+        Button("加入播放队列") { model.player.enqueue(track) }
+        Menu("添加到歌单") { ForEach(model.localPlaylists) { playlist in Button(playlist.title) { model.add(track, to: playlist) } } }
+        if track.source == "bilibili" {
+            Button("下载离线音频") { model.downloads.add(track) }
+        if track.source == "bilibili" {
+            Button(liked ? "取消喜欢" : "标记喜欢") {
+                do { try model.database.setLiked(!liked, track: track); liked.toggle() }
+                catch { model.message = error.localizedDescription }
+            }
+        }
+            Button("展开分 P") { model.expandPages(track) }
+        } else if track.source == "local" { Button("重新关联原文件…") { model.chooseLocalAudio(relinking: track) } }
+        if track.source == "bilibili", let song = try? model.database.songIdentity(sourceID: track.id) {
+            Button("替换音乐来源…") { replacementSongID = song.id }
+        }
+        if track.source == "bilibili", let url = URL(string: "https://www.bilibili.com/video/" + track.bvid) { Link("在 B 站打开", destination: url) }
+        if let playlist = model.openedPlaylist, playlist.kind == "local" { Divider()
+            Button("在歌单中上移") { move(in: playlist, forward: false) }
+            Button("在歌单中下移") { move(in: playlist, forward: true) }
+            Button("从歌单移除", role: .destructive) { model.remove(track, from: playlist) } }
     }
 }

@@ -6,20 +6,33 @@ struct LocalMusicView: View {
     @State private var tracks: [Track] = []
     @State private var query = ""
     @State private var editing: Track?
+    private var filtered: [Track] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tracks.filter { term.isEmpty || ($0.title + " " + $0.artist).localizedCaseInsensitiveContains(term) }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("选择本地音频…") { model.chooseLocalAudio() }.buttonStyle(.borderedProminent)
-                TextField("歌名或歌手", text: $query)
+                Button("添加本地音乐…") { model.chooseLocalAudio() }
+                Spacer()
+                TextField("过滤本地音乐", text: $query).frame(maxWidth: 260)
+            }.padding(.horizontal, 20)
+            if filtered.isEmpty {
+                ContentUnavailableView(tracks.isEmpty ? "还没有本地音乐" : "未找到匹配项", systemImage: "music.note")
+            } else {
+                SelectableTrackList(model: model, tracks: filtered, selectionScope: query, play: { track in
+                    let queue = filtered
+                    guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
+                    model.player.setQueue(queue, index: index)
+                }, editLocal: { editing = $0 })
             }
-            Text("引用原文件，不复制音频。文件移动或权限失效时，可从右键菜单重新关联；不会删除歌曲资料。")
-                .font(.caption).foregroundStyle(.secondary)
-            List(Array(tracks.filter { query.isEmpty || ($0.title + " " + $0.artist).localizedCaseInsensitiveContains(query) }.enumerated()), id: \.element.id) { item in
-                HStack { TrackRow(model: model, track: item.element, index: item.offset + 1); Button("编辑资料") { editing = item.element } }
-            }
-        }.padding(24)
-            .sheet(item: $editing) { track in LocalAudioMetadataEditor(model: model, track: track) }
-            .task(id: model.localFilesRevision) { do { tracks = try model.database.localTracks() } catch { model.message = error.localizedDescription } }
+        }
+        .sheet(item: $editing) { track in LocalAudioMetadataEditor(model: model, track: track) }
+        .task(id: model.localFilesRevision) {
+            do { tracks = try model.database.localTracks() }
+            catch { model.message = error.localizedDescription }
+        }
     }
 }
 

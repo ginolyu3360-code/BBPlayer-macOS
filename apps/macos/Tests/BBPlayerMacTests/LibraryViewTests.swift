@@ -89,14 +89,121 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
+    @MainActor func testSearchSharesDraftWithoutImplicitBilibiliRequests() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SearchFixture.self]
+        SearchFixture.reset()
+        let model = try AppModel(dataRoot: root, bilibiliClient: BilibiliClient(session: URLSession(configuration: config)))
+        defer { model.shutdown() }
+        let track = Track(bvid: "local", title: "雨夜 Rainfall", artist: "Local artist")
+        try model.database.savePlaylist(Playlist(title: "Sample"), tracks: [track])
+        XCTAssertEqual(model.section, .home)
+        model.query = "雨夜"
+        await settle(model)
+        XCTAssertTrue(SearchFixture.requests.isEmpty)
+
+        model.selectSearchSource(local: true)
+        await settle(model)
+        XCTAssertEqual(model.tracks.map(\.id), [track.id])
+        model.selectSearchSource(local: false)
+        await settle(model)
+        XCTAssertEqual(model.query, "雨夜")
+        XCTAssertTrue(model.tracks.isEmpty)
+        XCTAssertTrue(SearchFixture.requests.isEmpty)
+
+        model.submitSearch()
+        await settle(model)
+        XCTAssertEqual(model.tracks.map(\.title), ["Remote fixture"])
+        XCTAssertEqual(SearchFixture.requests, ["雨夜"])
+
+        model.query = "bad response"
+        model.submitSearch()
+        await settle(model)
+        XCTAssertNotNil(model.searchError)
+        XCTAssertNil(model.message)
+        XCTAssertTrue(model.tracks.isEmpty)
+
+        model.query = "stale"
+        model.submitSearch()
+        for _ in 0..<100 {
+            if SearchFixture.requests.last == "stale" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(SearchFixture.requests.last, "stale")
+        model.query = "雨夜"
+        model.selectSearchSource(local: true)
+        await settle(model)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.tracks.map(\.title), [track.title])
+        XCTAssertNil(model.searchError)
+        model.clearSearch()
+        await settle(model)
+        XCTAssertEqual(model.submittedSearch, "")
+        XCTAssertTrue(model.tracks.isEmpty)
+    }
+
+    @MainActor func testRefreshRendersHomeQueueLyricsAndSettingsForExistingLibrary() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let legacyTheme = root.appendingPathComponent("themes/old-decor/theme.json")
+        try FileManager.default.createDirectory(at: legacyTheme.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacyContent = Data("old theme state".utf8)
+        try legacyContent.write(to: legacyTheme)
+        let db = try LibraryDatabase(url: root.appendingPathComponent("library.sqlite"))
+        let longTitle = "午夜电台的雨声 Chapter Twelve – An exceptionally long track title for the narrow layout"
+        let tracks = [Track(bvid: "fixture0", title: longTitle, artist: "远山 • Sample artist", duration: 260),
+                      Track(bvid: "fixture1", title: "窗边的风 Evening breeze", artist: "Sample artist", duration: 225)]
+        var snapshot = PlaybackSnapshot()
+        snapshot.queue = tracks
+        snapshot.position = 51
+        try db.saveState(snapshot, key: "playback")
+        try db.savePlaylist(Playlist(title: "夜间歌单 · After Hours"), tracks: tracks)
+        try db.checkpointHistory(id: "recent", track: tracks[0], started: Date(), listened: 51, completed: false)
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        model.player.setLyrics(LyricsParser.parse("""
+        [00:15.00]街角的灯还没有熄灭
+        [00:47.00]窗外落下第一滴雨 A long line of lyrics wraps before the panel edge
+        [01:08.00]城市静下来，风从巷尾吹过
+        """))
+        model.loadSection()
+        await settle(model)
+        XCTAssertEqual(model.tracks.map(\.title), [longTitle])
+        model.player.preferences.appearance = "light"
+        try render(model, name: "home-light-900", size: CGSize(width: 900, height: 600))
+        model.playbackPanel = .queue
+        try render(model, name: "queue-light-1120", size: CGSize(width: 1120, height: 740))
+        model.player.moveQueue(from: 1, to: 0)
+        XCTAssertEqual(model.player.currentTrack?.title, longTitle)
+        XCTAssertEqual(model.player.position, 51)
+        model.playbackPanel = nil
+        model.showPlayer = true
+        model.player.preferences.appearance = "dark"
+        try render(model, name: "playing-dark-1440", size: CGSize(width: 1440, height: 900))
+        model.showPlayer = false
+        XCTAssertEqual(model.section, .home)
+        XCTAssertEqual(model.player.position, 51)
+        try renderView(SettingsView(model: model), name: "settings", size: CGSize(width: 680, height: 530))
+        XCTAssertEqual(try Data(contentsOf: legacyTheme), legacyContent)
+    }
+
     @MainActor private func settle(_ model: AppModel) async {
         for _ in 0..<100 { if !model.busy { return }; try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.busy)
     }
 
-    @MainActor private func render(_ model: AppModel, name: String) throws {
-        let host = NSHostingView(rootView: RootView(model: model))
-        host.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
+    @MainActor private func render(_ model: AppModel, name: String, size: CGSize = CGSize(width: 1120, height: 740)) throws {
+        try renderView(RootView(model: model), name: name, size: size,
+                       appearance: model.appearanceScheme == .dark ? .darkAqua : .aqua)
+    }
+
+    @MainActor private func renderView<V: View>(_ view: V, name: String, size: CGSize, appearance: NSAppearance.Name = .aqua) throws {
+        let host = NSHostingView(rootView: view)
+        host.frame = CGRect(origin: .zero, size: size)
+        host.appearance = NSAppearance(named: appearance)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -111,4 +218,40 @@ final class LibraryViewTests: XCTestCase {
         window.orderOut(nil)
         window.contentView = nil
     }
+}
+
+private final class SearchFixture: URLProtocol {
+    private static let lock = NSLock()
+    private static var keywords: [String] = []
+    static var requests: [String] { lock.withLock { keywords } }
+    static func reset() { lock.withLock { keywords = [] } }
+    private var delivery: DispatchWorkItem?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let keyword = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "keyword" })?.value
+        if let keyword { Self.lock.withLock { Self.keywords.append(keyword) } }
+        let body: String
+        switch keyword {
+        case nil:
+            body = #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example/abcdefghijklmnopqrstuvwxyz012345.png","sub_url":"https://i.example/012345abcdefghijklmnopqrstuvwxyz.png"}}}"#
+        case "bad response":
+            body = #"{"code":0,"data":{}}"#
+        default:
+            body = #"{"code":0,"data":{"result":[{"type":"video","bvid":"BV1234567890","title":"Remote fixture"}]}}"#
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: Data(body.utf8))
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        delivery = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (keyword == "stale" ? 0.2 : 0), execute: work)
+    }
+
+    override func stopLoading() { delivery?.cancel() }
 }

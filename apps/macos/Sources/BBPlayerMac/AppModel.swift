@@ -2,6 +2,7 @@ import AppKit
 import BBPlayerCore
 import Foundation
 import Observation
+import SwiftUI
 
 @MainActor @Observable final class AppModel {
     let database: LibraryDatabase
@@ -13,11 +14,21 @@ import Observation
     let cache: AudioCache
     var player: NativePlaybackEngine
     let downloads: DownloadManager
-    var themes: ThemeManager
     let music = ExternalMusicService()
-    var section: LibrarySection = .search
+    var section: LibrarySection = .home
     var query = ""
-    var searchLocal = false
+    private(set) var searchLocal = false
+    private(set) var submittedSearch = ""
+    private(set) var searchError: String?
+    var searchFocusRequest = 0
+
+    var appearanceScheme: ColorScheme? {
+        switch player.preferences.appearance {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+    }
     var playlistQuery = ""
     private(set) var playlistSort: PlaylistSortOrder = .manual
     var historyDate: Date?
@@ -39,14 +50,13 @@ import Observation
     var message: String?
     var lyricMessage: String?
     var showPlayer = false
-    var showQueue = false
+    var playbackPanel: PlaybackPanel?
     var showLogin = false
     var showImport = false
     var showNewPlaylist = false
     var summary: HistorySummary?
     var importJob: ImportJob?
     var importRunning = false
-    var themeResults: [ThemeCatalogItem] = []
     var lyricCandidates: [LyricCandidate] = []
     var lyricSource = "netease"
     var mainWindowVisible = true
@@ -71,8 +81,6 @@ import Observation
         cache = try AudioCache(root: root.appendingPathComponent("stream-cache"))
         player = NativePlaybackEngine(provider: api, database: database, cache: cache)
         downloads = try DownloadManager(root: root.appendingPathComponent("downloads"), provider: api, database: database)
-        themes = try ThemeManager(root: root.appendingPathComponent("themes"), api: api, database: database)
-        if QAOptions.enabled, QAOptions.value("--qa-theme") != nil, let installed = themes.installed.first { themes.apply(installed) }
         localPlaylists = try database.playlists()
         deletedPlaylist = try database.deletedPlaylist()
         importJob = try database.state(ImportJob.self, key: "import-job")
@@ -149,9 +157,32 @@ import Observation
         section = destination; followedUploader = nil; openedPlaylist = nil; page = 1; tracks = []; playlists = []; following = []
         loadSection()
     }
+    func submitSearch() {
+        guard !isRestoringLibrary else { return }
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        submittedSearch = keyword
+        navigate(.search)
+    }
+
+    func selectSearchSource(local: Bool) {
+        guard !isRestoringLibrary, searchLocal != local else { return }
+        searchLocal = local
+        submittedSearch = local ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        navigate(.search)
+    }
+
+    func clearSearch() {
+        guard !isRestoringLibrary else { return }
+        query = ""
+        submittedSearch = ""
+        if section == .search { navigate(.search) }
+    }
+
     func loadSection(more: Bool = false) {
         guard !isRestoringLibrary else { return }
         routeTask?.cancel(); let token = UUID(); routeID = token; busy = true
+        searchError = nil
         let sort = playlistSort
         let sortedLocalPlaylist = openedPlaylist?.kind == "local" && sort != .manual
         if !more { page = 1 }
@@ -174,7 +205,13 @@ import Observation
                     } else { resultTracks = try await api.remoteTracks(playlist, page: requestedPage) }
                 } else {
                     switch destination {
-                    case .search: if !query.trimmingCharacters(in: .whitespaces).isEmpty { resultTracks = searchLocal ? try database.search(query, limit: 100, offset: (requestedPage - 1) * 100) : try await api.search(query, page: requestedPage) }
+                    case .home: resultTracks = try database.recentTracks(limit: 6)
+                    case .search:
+                        if !submittedSearch.isEmpty {
+                            resultTracks = searchLocal
+                                ? try database.search(submittedSearch, limit: 100, offset: (requestedPage - 1) * 100)
+                                : try await api.search(submittedSearch, page: requestedPage)
+                        }
                     case .playlists: resultPlaylists = try database.playlists()
                     case .favorites: guard let profile else { showLogin = true; return }; resultPlaylists = try await api.favoriteFolders(userID: profile.id)
                     case .collections: guard let profile else { showLogin = true; return }; resultPlaylists = try await api.collections(userID: profile.id, page: requestedPage)
@@ -188,19 +225,43 @@ import Observation
                         try Task.checkCancellation(); guard routeID == token else { return }
                         summary = result.0; resultTracks = date == nil ? result.1 : result.2.map(\.track)
                         historyEvents = more ? historyEvents + result.2 : result.2
-                    case .downloads, .settings, .themes, .localFiles: break
+                    case .downloads, .localFiles: break
                     }
                 }
                 try Task.checkCancellation(); guard routeID == token else { return }
-                if more { tracks += resultTracks; playlists += resultPlaylists; following += resultFollowing }
-                else { tracks = resultTracks; playlists = resultPlaylists; following = resultFollowing }
+                if more {
+                    var seen = Set(tracks.map(\.id))
+                    tracks += resultTracks.filter { seen.insert($0.id).inserted }
+                    playlists += resultPlaylists
+                    following += resultFollowing
+                }
+                else {
+                    var seen = Set<String>()
+                    tracks = resultTracks.filter { seen.insert($0.id).inserted }
+                    playlists = resultPlaylists
+                    following = resultFollowing
+                }
                 let threshold = followedUploader != nil ? 30 : section == .search && searchLocal ? 100 : openedPlaylist?.kind == "local" || [.history, .profile].contains(destination) ? 100 : destination == .following ? 50 : 20
-                hasMore = ![.multipart, .watchLater, .favorites, .playlists].contains(destination) && max(resultTracks.count, resultPlaylists.count, resultFollowing.count) >= threshold
+                hasMore = ![.home, .multipart, .watchLater, .favorites, .playlists].contains(destination) && max(resultTracks.count, resultPlaylists.count, resultFollowing.count) >= threshold
                 if openedPlaylist?.kind == "local" { hasMore = !sortedLocalPlaylist && resultTracks.count == 100 }
                 localPlaylists = try database.playlists()
             } catch is CancellationError { }
-            catch { if routeID == token { message = error.localizedDescription } }
+            catch {
+                guard routeID == token else { return }
+                if section == .search {
+                    if more { page = max(1, page - 1) }
+                    searchError = error.localizedDescription
+                } else {
+                    message = error.localizedDescription
+                }
+            }
         }
+    }
+    func openLocalPlaylist(_ playlist: Playlist) {
+        guard !isRestoringLibrary else { return }
+        section = .playlists
+        followedUploader = nil
+        open(playlist)
     }
     func open(_ playlist: Playlist) {
         guard !isRestoringLibrary else { return }
@@ -261,6 +322,17 @@ import Observation
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         do { try database.savePlaylist(Playlist(title: title), tracks: []); localPlaylists = try database.playlists(); if section == .playlists { loadSection() } }
         catch { message = error.localizedDescription }
+    }
+    func renamePlaylist(_ playlist: Playlist, title: String) {
+        guard !isRestoringLibrary else { return }
+        do {
+            try database.renamePlaylist(playlist.id, title: title)
+            localPlaylists = try database.playlists()
+            if openedPlaylist?.id == playlist.id {
+                openedPlaylist = localPlaylists.first { $0.id == playlist.id }
+            }
+            loadSection()
+        } catch { message = error.localizedDescription }
     }
     func add(_ track: Track, to playlist: Playlist) {
         add([track], to: playlist)

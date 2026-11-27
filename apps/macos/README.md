@@ -15,7 +15,13 @@ open apps/macos/build/BBPlayer.app
 
 产物 `apps/macos/build/BBPlayer.app` 可复制到“应用程序”。打包时优先使用显式配置或本机已保存的固定签名身份（见下节）；未配置时仅允许产生临时签名的开发包，更新命令拒绝安装它。不是公证的公开发行包，换电脑不承诺直接运行。首次构建由 SwiftPM 获取固定版本 GRDB 7.11.1。
 
-### 减少钥匙串重复授权
+### 界面与快捷操作
+
+- 「我的音乐」显示最近播放和本地歌单。按 `⌘F` 聚焦搜索，结果可切换 B 站和本地曲库。
+- 曲目支持 `⌘` 点选、`⇧` 连选、双击播放和右键批量操作。底部播放栏可展开队列与歌词；点击封面进入「正在播放」。
+- 按 `⌘,` 打开设置。旧版的 B 站装扮已从 Mac 界面移除。
+
+## 减少钥匙串重复授权
 
 登录凭据已长期保存在系统钥匙串。临时签名（ad-hoc）随可执行文件变化，重新构建后可能再次要求授权；“始终允许”不保证适用于重新构建的应用。
 
@@ -81,12 +87,11 @@ apps/macos/scripts/update-local.sh
 - 导入网易云 / QQ 公开歌单后，匿名限速搜索；自动请求至少间隔 4 秒。连续 5 首无结果或通信异常会暂停，并显示冷却结束时间，不会自动无限重试。可用“重试失败项”恢复旧任务，保留已有候选、人工确认和跳过的结果；重新搜索支持只搜歌名、视频链接和 BV 号。低置信、失败项目需确认、改选或明确跳过，再保存；试听完成后恢复原播放上下文。再次读取歌单会替换当前导入任务，保存会新建本地歌单，不按来源或同名歌单自动合并；同一列表内相同视频条目去重。
 - 播放器右上角可开关弹幕，旁边菜单调整字号、密度、透明度和覆盖范围（上方三分之一 / 上半区 / 整个播放器）。默认关闭，设置自动保留；弹幕点击穿透，暂停和拖动按音频时间定位，隐藏播放器停止绘制。首版显示普通滚动弹幕，不包含高级脚本、发送或完整历史弹幕归档。
 - 设置里打开桌面歌词。默认锁定和点击穿透；先在菜单栏取消“锁定歌词（点击穿透）”，再按住歌词文字拖动位置，滚轮可查看长句，右上角锁按钮重新锁定。解锁时会显示操作提示，也可调整宽度。原文、已开启的翻译和罗马音完整保留并换行；浮窗按内容增高，超出屏幕后滚动。逐字时间可用时跟随唱词，无逐字时间时按本句时长估算位置；解锁后保留手动滚动。关闭主窗口继续播放，真正退出应用停止。恢复队列默认不自动发声。
-- 主题装扮支持搜索、下载、应用、样式选择、头像框、开屏和资源预览。开屏显示为可跳过的浮层，主界面仍可操作；SVGA 点赞动画只供预览。不可见时移除动画和视频视图。
-- 下载音频与临时缓存分开保存。暂停 / 继续 / 重试下载按分段恢复。清空缓存不会删除下载、装扮或历史。下载同时保留离线响度和章节信息。
+- 下载音频与临时缓存分开保存。暂停 / 继续 / 重试下载按分段恢复。下载与历史可单独管理。下载同时保留离线响度和章节信息。
 
 ## 本机数据和扩展边界
 
-常规数据目录：`~/Library/Application Support/com.bbplayer.macos`。`library.sqlite` 保存歌单、历史、任务、歌词、队列和偏好；`downloads`、`themes`、`stream-cache` 独立。Cookie 只在 Keychain 中，数据库不保存签名播放 URL 或账号凭据。没有 Firebase、Sentry 或统计上传。
+常规数据目录：`~/Library/Application Support/com.bbplayer.macos`。`library.sqlite` 保存歌单、历史、任务、歌词、队列和偏好；`downloads` 和 `stream-cache` 单独存放。旧版装扮数据留在 `themes` 中。Cookie 只在 Keychain 中，数据库不保存签名播放 URL 或账号凭据。没有 Firebase、Sentry 或统计上传。
 
 `MediaSourceProvider`、`PlaybackEngine`（原生实现 `NativePlaybackEngine`）、`LibraryRepository` 和 `SyncService` 分离内容来源、音频、持久化和后续同步。曲目用来源 + BVID + CID 标识，资源 URL 每次临时解析。歌词实现对照 `packages/splash` 的基础、逐字、重复时间戳和隐式翻译用例。
 
@@ -105,7 +110,5 @@ python3 apps/macos/scripts/benchmark.py --scene hidden --seconds 300 --output /t
 python3 apps/macos/scripts/benchmark.py --scene foreground --seconds 60 --output /tmp/bbplayer-foreground.json
 python3 apps/macos/scripts/benchmark.py --scene lyrics --seconds 60 --output /tmp/bbplayer-lyrics.json
 ```
-
-`--theme /path/to/validation-theme` 可对照真实装扮；目录须包含资源和安装探针写出的 `source-manifest.json`。启动统计在应用主界面出现时写出；播放预热前检查真实进度推进；频谱另行检查 PCM 数据，避免把未播放状态算作后台成绩。内存采用 RSS，并记录口径，不冒充 Instruments 的 physical footprint。
 
 前台或悬浮歌词的复现实验可加 `--lyrics-fixture packages/splash/src/__tests__/fixtures/bilibili--BV1Zu411x7mc.json --probe /absolute/path/to/BBPlayerProbe`。探针先将真实对应歌词写入隔离库；普通应用音乐库不受影响。
