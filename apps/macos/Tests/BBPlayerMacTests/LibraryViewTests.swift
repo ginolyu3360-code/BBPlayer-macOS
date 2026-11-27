@@ -5,6 +5,51 @@ import BBPlayerCore
 @testable import BBPlayerMac
 
 final class LibraryViewTests: XCTestCase {
+    @MainActor func testPlaylistSortAppliesToAllPagesAndPlaybackWithoutChangingStoredOrder() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "playlist-sort-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = try AppModel(dataRoot: root, playlistSortDefaults: defaults)
+        defer { model.shutdown() }
+        let playlist = Playlist(title: "Episodes")
+        let other = Playlist(title: "Other")
+        let stored = (1...130).reversed().map { Track(bvid: "episode\($0)", title: "Episode \($0)", duration: Double($0)) }
+        try model.database.savePlaylist(playlist, tracks: stored)
+        try model.database.savePlaylist(other, tracks: [stored[0]])
+        model.open(playlist)
+        await settle(model)
+        XCTAssertEqual(model.tracks.count, 100)
+
+        model.setPlaylistSort(.titleAscending)
+        await settle(model)
+        let expected = Array(stored.reversed()).map(\.id)
+        XCTAssertEqual(model.tracks.map(\.id), expected)
+        XCTAssertEqual(try model.collectionTracks().map(\.id), expected)
+        XCTAssertFalse(model.hasMore)
+
+        model.playlistQuery = "Episode 12"
+        model.loadSection()
+        await settle(model)
+        XCTAssertEqual(model.tracks.map(\.title), ["Episode 12", "Episode 120", "Episode 121", "Episode 122", "Episode 123", "Episode 124", "Episode 125", "Episode 126", "Episode 127", "Episode 128", "Episode 129"])
+        XCTAssertEqual(try model.collectionTracks().map(\.id), model.tracks.map(\.id))
+        XCTAssertEqual(try model.database.playlistTracks(playlistID: playlist.id).map(\.id), stored.map(\.id))
+
+        model.open(other)
+        await settle(model)
+        XCTAssertEqual(model.playlistSort, .manual)
+        model.open(playlist)
+        await settle(model)
+        XCTAssertEqual(model.playlistSort, .titleAscending)
+        model.setPlaylistSort(.manual)
+        await settle(model)
+        XCTAssertEqual(model.tracks.map(\.id), Array(stored.prefix(100)).map(\.id))
+    }
+
     @MainActor func testIsolatedLibraryHistoryAndUndoLayouts() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

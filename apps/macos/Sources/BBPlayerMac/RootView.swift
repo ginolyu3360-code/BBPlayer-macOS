@@ -157,6 +157,15 @@ struct RootView: View {
                     TextField("在此歌单中搜索歌名或歌手", text: $model.playlistQuery)
                         .onChange(of: model.playlistQuery) { _, _ in selectedTracks = []; model.loadSection() }
                     if !model.playlistQuery.isEmpty { Button("清除") { model.playlistQuery = "" } }
+                    Picker("显示顺序", selection: Binding(get: { model.playlistSort }, set: { sort in
+                        selectedTracks = []
+                        model.setPlaylistSort(sort)
+                    })) {
+                        ForEach(PlaylistSortOrder.allCases, id: \.self) { sort in
+                            Text(sort.label).tag(sort)
+                        }
+                    }.pickerStyle(.menu)
+                        .fixedSize()
                 }.textFieldStyle(.roundedBorder)
             }
         }.padding(.horizontal, 30).padding(.top, 37).padding(.bottom, 20)

@@ -19,6 +19,7 @@ import Observation
     var query = ""
     var searchLocal = false
     var playlistQuery = ""
+    private(set) var playlistSort: PlaylistSortOrder = .manual
     var historyDate: Date?
     var historyEvents: [ListeningEvent] = []
     var followedUploader: FollowingProfile?
@@ -58,8 +59,10 @@ import Observation
     @ObservationIgnored private var lyricChoiceTask: Task<Void, Never>?
     @ObservationIgnored private var libraryEpoch = UUID()
     @ObservationIgnored private var routeID = UUID()
+    @ObservationIgnored private let playlistSortDefaults: UserDefaults
 
-    init(dataRoot: URL? = nil, bilibiliClient: BilibiliClient? = nil) throws {
+    init(dataRoot: URL? = nil, bilibiliClient: BilibiliClient? = nil, playlistSortDefaults: UserDefaults = .standard) throws {
+        self.playlistSortDefaults = playlistSortDefaults
         let root = try dataRoot ?? QAOptions.dataRoot ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("com.bbplayer.macos", isDirectory: true)
         database = try LibraryDatabase(url: root.appendingPathComponent("library.sqlite"))
         backups = LibraryBackup(library: database)
@@ -149,7 +152,10 @@ import Observation
     func loadSection(more: Bool = false) {
         guard !isRestoringLibrary else { return }
         routeTask?.cancel(); let token = UUID(); routeID = token; busy = true
+        let sort = playlistSort
+        let sortedLocalPlaylist = openedPlaylist?.kind == "local" && sort != .manual
         if !more { page = 1 }
+        if sortedLocalPlaylist { tracks = []; hasMore = false }
         routeTask = Task { [weak self] in
             guard let self else { return }
             defer { if routeID == token { busy = false } }
@@ -158,8 +164,14 @@ import Observation
                 let destination = section, requestedPage = page
                 if let followedUploader { resultTracks = try await api.uploaderTracks(userID: followedUploader.id, page: requestedPage) }
                 else if let playlist = openedPlaylist {
-                    if playlist.kind == "local" { resultTracks = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery, limit: 100, offset: (requestedPage - 1) * 100) }
-                    else { resultTracks = try await api.remoteTracks(playlist, page: requestedPage) }
+                    if sortedLocalPlaylist {
+                        let database = database, query = playlistQuery
+                        resultTracks = try await Task.detached(priority: .userInitiated) {
+                            sort.ordered(try database.playlistTracks(playlistID: playlist.id, query: query))
+                        }.value
+                    } else if playlist.kind == "local" {
+                        resultTracks = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery, limit: 100, offset: (requestedPage - 1) * 100)
+                    } else { resultTracks = try await api.remoteTracks(playlist, page: requestedPage) }
                 } else {
                     switch destination {
                     case .search: if !query.trimmingCharacters(in: .whitespaces).isEmpty { resultTracks = searchLocal ? try database.search(query, limit: 100, offset: (requestedPage - 1) * 100) : try await api.search(query, page: requestedPage) }
@@ -184,19 +196,34 @@ import Observation
                 else { tracks = resultTracks; playlists = resultPlaylists; following = resultFollowing }
                 let threshold = followedUploader != nil ? 30 : section == .search && searchLocal ? 100 : openedPlaylist?.kind == "local" || [.history, .profile].contains(destination) ? 100 : destination == .following ? 50 : 20
                 hasMore = ![.multipart, .watchLater, .favorites, .playlists].contains(destination) && max(resultTracks.count, resultPlaylists.count, resultFollowing.count) >= threshold
-                if openedPlaylist?.kind == "local" { hasMore = resultTracks.count == 100 }
+                if openedPlaylist?.kind == "local" { hasMore = !sortedLocalPlaylist && resultTracks.count == 100 }
                 localPlaylists = try database.playlists()
             } catch is CancellationError { }
             catch { if routeID == token { message = error.localizedDescription } }
         }
     }
-    func open(_ playlist: Playlist) { guard !isRestoringLibrary else { return }; playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1; loadSection() }
+    func open(_ playlist: Playlist) {
+        guard !isRestoringLibrary else { return }
+        playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1
+        playlistSort = (playlist.kind == "local" ? playlistSortDefaults.string(forKey: "playlist-view-order." + playlist.id) : nil)
+            .flatMap(PlaylistSortOrder.init(rawValue:)) ?? .manual
+        loadSection()
+    }
+    func setPlaylistSort(_ sort: PlaylistSortOrder) {
+        guard !isRestoringLibrary, let playlist = openedPlaylist, playlist.kind == "local", playlistSort != sort else { return }
+        playlistSort = sort
+        let key = "playlist-view-order." + playlist.id
+        if sort == .manual { playlistSortDefaults.removeObject(forKey: key) }
+        else { playlistSortDefaults.set(sort.rawValue, forKey: key) }
+        tracks = []; hasMore = false
+        loadSection()
+    }
     func loadMore() { guard !isRestoringLibrary, hasMore, !busy else { return }; page += 1; loadSection(more: true) }
     func play(_ track: Track) {
         guard !isRestoringLibrary else { return }
         if let playlist = openedPlaylist, playlist.kind == "local" {
             do {
-                let all = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery)
+                let all = try collectionTracks()
                 guard let index = all.firstIndex(where: { $0.id == track.id }) else { return }
                 player.setQueue(all, index: index)
             } catch { message = error.localizedDescription }
@@ -207,7 +234,13 @@ import Observation
     }
     func collectionTracks() throws -> [Track] {
         guard !isRestoringLibrary else { throw APIError.unavailable("资料恢复正在进行，请稍候。") }
-        if let playlist = openedPlaylist, playlist.kind == "local" { return try database.playlistTracks(playlistID: playlist.id, query: playlistQuery) }
+        if let playlist = openedPlaylist, playlist.kind == "local" {
+            if playlistSort != .manual {
+                guard !busy else { throw APIError.unavailable("正在读取歌单，请稍候。") }
+                return tracks
+            }
+            return try database.playlistTracks(playlistID: playlist.id, query: playlistQuery)
+        }
         return tracks
     }
     func playCollection() {
