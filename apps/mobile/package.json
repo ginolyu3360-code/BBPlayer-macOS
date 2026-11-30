@@ -152,6 +152,14 @@
 		"typescript": "~6.0.3"
 	},
 	"expo": {
+		"autolinking": {
+			"android": {
+				"buildFromSource": [
+					"expo-app-metrics",
+					"expo-observe"
+				]
+			}
+		},
 		"install": {
 			"exclude": [
 				"@sentry/react-native",
