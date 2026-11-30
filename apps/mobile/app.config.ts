@@ -341,6 +341,7 @@ export default (): ExpoConfig => {
 	return process.env.APP_VARIANT === 'personal'
 		? (() => {
 				const personal = applyPersonalBuildConfig(config)
+				personal.version = '0.0.1'
 				const personalUpdateRepository = getPersonalUpdateRepository()
 				return personalUpdateRepository
 					? {
