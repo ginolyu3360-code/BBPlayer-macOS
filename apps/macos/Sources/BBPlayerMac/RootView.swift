@@ -8,6 +8,7 @@ struct RootView: View {
     @Environment(\.openWindow) private var openWindow
     @FocusState private var searchFocused: Bool
     @FocusState private var panelFocus: PlaybackPanel?
+    @State private var sidebarVisible = true
     @State private var newTitle = ""
     @State private var renaming: Playlist?
     @State private var deleting: Playlist?
@@ -16,10 +17,10 @@ struct RootView: View {
         GeometryReader { geometry in
             let inlinePanel = geometry.size.width >= 1100
             VStack(spacing: 0) {
-                NavigationSplitView {
-                    sidebar
-                        .navigationSplitViewColumnWidth(min: 174, ideal: 204, max: 270)
-                } detail: {
+                HSplitView {
+                    if sidebarVisible {
+                        sidebar.frame(minWidth: 174, idealWidth: 204, maxWidth: 270)
+                    }
                     HStack(spacing: 0) {
                         VStack(spacing: 0) {
                             searchBar
@@ -39,9 +40,9 @@ struct RootView: View {
                             playbackPanel(panel).frame(width: 300)
                         }
                     }
+                    .frame(minWidth: 500, maxWidth: .infinity, maxHeight: .infinity)
                     .background(MD.background(scheme))
                 }
-                .navigationSplitViewStyle(.balanced)
                 Divider()
                 PlaybackBar(model: model, panel: model.playbackPanel, inlinePanel: inlinePanel, panelFocus: $panelFocus,
                             toggle: togglePanel, close: closePanel, panelContent: playbackPanel)
@@ -54,6 +55,15 @@ struct RootView: View {
                     .padding(.horizontal, 20).padding(.vertical, 7)
                     .background(MD.surface(scheme))
                 }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button { sidebarVisible.toggle() } label: {
+                    Image(systemName: "sidebar.left")
+                }
+                .help(sidebarVisible ? "隐藏侧栏" : "显示侧栏")
+                .accessibilityLabel(sidebarVisible ? "隐藏侧栏" : "显示侧栏")
             }
         }
         .disabled(model.isRestoringLibrary)
@@ -102,7 +112,7 @@ struct RootView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2) {
                     navigation(.home)
                     sidebarHeading("曲库")
                     ForEach([LibrarySection.playlists, .localFiles, .downloads, .history]) { navigation($0) }
@@ -156,9 +166,9 @@ struct RootView: View {
                     .foregroundStyle(scheme == .dark ? Color.white.opacity(0.9) : Color.black.opacity(0.88))
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10).frame(minHeight: 30)
+            .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             .background(selected ? MD.container(scheme) : .clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
+            .contentShape(.interaction, Rectangle())
         }
         .buttonStyle(.plain)
         .help(title)

@@ -236,6 +236,41 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(second.profile?.name, "Account fixture")
     }
 
+    @MainActor func testSidebarClickSelectsTheVisibleRow() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        let size = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let window = NSWindow(contentRect: size, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: RootView(model: model))
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.makeKeyAndOrderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        await settle(model)
+        let rowTopOffsets: [(CGFloat, LibrarySection)] = [(86, .playlists), (118, .localFiles), (150, .downloads), (182, .history)]
+        for width: CGFloat in [900, 1120] {
+            model.playbackPanel = width >= 1100 ? .queue : nil
+            window.setContentSize(CGSize(width: width, height: 600))
+            host.layoutSubtreeIfNeeded()
+            for (offset, section) in rowTopOffsets {
+                let x: CGFloat = section == .downloads ? 30 : 155
+                let pointY = host.isFlipped ? offset : host.bounds.height - offset
+                let point = host.convert(CGPoint(x: x, y: pointY), to: nil)
+                for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                    window.sendEvent(event)
+                }
+                try await Task.sleep(for: .milliseconds(20))
+                XCTAssertEqual(model.section, section, "Unexpected destination at sidebar offset \(offset) and width \(width)")
+            }
+        }
+    }
+
     @MainActor private func settle(_ model: AppModel) async {
         for _ in 0..<100 { if !model.busy { return }; try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.busy)
