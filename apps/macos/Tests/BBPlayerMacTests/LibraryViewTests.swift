@@ -190,6 +190,52 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacyTheme), legacyContent)
     }
 
+    @MainActor func testLoginRemainsUsableWhenKeychainDeniesSavingAndOldAccountIsNotRestored() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "account-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        var readCount = 0
+        var allowsSaving = false
+        var stored = "old-account"
+        let access = BilibiliCredentialAccess(
+            read: { readCount += 1; return stored },
+            save: {
+                guard allowsSaving else { throw CocoaError(.fileWriteNoPermission) }
+                stored = $0
+            },
+            remove: { throw CocoaError(.fileWriteNoPermission) }
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SearchFixture.self]
+        let client = BilibiliClient(session: URLSession(configuration: config))
+        let model = try AppModel(dataRoot: root, bilibiliClient: client, accountDefaults: defaults, biliCredentials: access)
+        defer { model.shutdown() }
+        try await model.login(cookie: "test-session")
+        XCTAssertTrue(model.loginForCurrentSessionOnly)
+        XCTAssertEqual(model.profile?.name, "Account fixture")
+        XCTAssertEqual(readCount, 0)
+        await model.logout()
+        XCTAssertNil(model.profile)
+        await model.restoreLogin()
+        XCTAssertEqual(readCount, 0)
+        XCTAssertEqual(stored, "old-account")
+
+        allowsSaving = true
+        try await model.login(cookie: "new-account")
+        XCTAssertFalse(model.loginForCurrentSessionOnly)
+        let second = try AppModel(dataRoot: root.appendingPathComponent("reopen"), bilibiliClient: client,
+                                  accountDefaults: defaults, biliCredentials: access)
+        defer { second.shutdown() }
+        await second.restoreLogin()
+        XCTAssertEqual(readCount, 1)
+        XCTAssertEqual(stored, "new-account")
+        XCTAssertEqual(second.profile?.name, "Account fixture")
+    }
+
     @MainActor private func settle(_ model: AppModel) async {
         for _ in 0..<100 { if !model.busy { return }; try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.busy)
@@ -237,7 +283,7 @@ private final class SearchFixture: URLProtocol {
         let body: String
         switch keyword {
         case nil:
-            body = #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example/abcdefghijklmnopqrstuvwxyz012345.png","sub_url":"https://i.example/012345abcdefghijklmnopqrstuvwxyz.png"}}}"#
+            body = #"{"code":0,"data":{"isLogin":true,"mid":42,"uname":"Account fixture","wbi_img":{"img_url":"https://i.example/abcdefghijklmnopqrstuvwxyz012345.png","sub_url":"https://i.example/012345abcdefghijklmnopqrstuvwxyz.png"}}}"#
         case "bad response":
             body = #"{"code":0,"data":{}}"#
         default:

@@ -30,7 +30,7 @@ function loadTS(path, names, imports = {}) {
 			(_, name, id) => `const ${name} = imports[${JSON.stringify(id)}]`,
 		)
 		.replace(/^export /gm, '')
-	const context = vm.createContext({ imports, process: { env: {} } })
+	const context = vm.createContext({ imports, URL, process: { env: {} } })
 	return new vm.Script(`${source}\n;({${names.join(',')}})`, {
 		filename: path,
 	}).runInContext(context)
@@ -411,4 +411,62 @@ void test('personal release refuses missing signing configuration and the templa
 		/debug.keystore/,
 	)
 	assert.doesNotThrow(() => assertPersonalSigning(environment, () => true))
+})
+
+void test('personal APK checks use the configured repository and compare Android build numbers', async () => {
+	const repo = 'example-owner/BBPlayer-macOS'
+	const url = `https://github.com/${repo}/releases/download/v1/BBPlayer-Android.apk`
+	const manifest = {
+		version: '1.2.3',
+		build: 8,
+		url,
+		applicationId: 'com.bbplayer.personal',
+		forced: true,
+	}
+	let response = manifest
+	let calls = 0
+	const service = loadTS(
+		'src/lib/services/updateService.ts',
+		['checkForAppUpdate'],
+		{
+			[policyPath]: { isPersonalBuild: true },
+			'@sentry/react-native': { startSpan: forbidden },
+			'expo-application': {
+				nativeApplicationVersion: '1.2.3',
+				nativeBuildVersion: '7',
+			},
+			'expo-constants': {
+				expoConfig: { extra: { personalUpdateRepository: repo } },
+			},
+			neverthrow: {
+				err: (error) => ({ error, isErr: () => true }),
+				ok: (value) => ({ value, isErr: () => false }),
+			},
+			'react-native-nitro-fetch': {
+				fetch(endpoint) {
+					calls++
+					assert.equal(
+						endpoint,
+						`https://github.com/${repo}/releases/latest/download/bbplayer-android-update.json`,
+					)
+					return { ok: true, json: () => response }
+				},
+				prefetchOnAppStart: forbidden,
+			},
+		},
+	)
+
+	const first = await service.checkForAppUpdate()
+	assert.equal(first.value.update.build, 8)
+	assert.equal(first.value.update.forced, false)
+	response = { ...manifest, build: 7 }
+	assert.equal((await service.checkForAppUpdate()).value.update, null)
+	response = {
+		...manifest,
+		url: 'https://github.com/elsewhere/BBPlayer-macOS/releases/download/v1/update.apk',
+	}
+	assert.equal((await service.checkForAppUpdate()).isErr(), true)
+	response = { ...manifest, applicationId: 'com.example.other' }
+	assert.equal((await service.checkForAppUpdate()).isErr(), true)
+	assert.equal(calls, 4)
 })

@@ -74,3 +74,11 @@ node apps/mobile/scripts/personal-android.mjs build
 The helper neither installs nor publishes. Use the locked pnpm dependencies. Personal builds disable inherited account-sharing, telemetry/upload and over-the-air update paths. Missing signing credentials fail closed for release packaging. The personal-only Gradle configuration uses `android.lint.useK2Uast=false` for the existing analyzer compatibility issue; lint remains enabled.
 
 Physical pairing twice, hotspot/proxy combinations, hardware media controls, decoding on the target phone, multi-display interaction, real UI acceptance and four-hour endurance remain deferred. Refer to the current validation records for automated results and known lint failures; do not infer these device results from successful builds.
+
+## Application updates
+
+Mac and Android personal builds check the latest stable release when opened. Android offers the existing system install confirmation for a newer build number. Mac offers download, remind later, and skip, then asks for a restart after verification. The user can disable automatic Mac checks in Settings.
+
+For a Mac build with updates enabled, use the persistent application signing identity and set `BBPLAYER_MAC_UPDATE_PUBLIC_KEY` to the public key printed by Sparkle's `generate_keys -p`. Set `BBPLAYER_MAC_VERSION` (for example `0.2.0`) and a strictly increasing `BBPLAYER_MAC_BUILD`. Run `apps/macos/scripts/build-app.sh release`. Create the Sparkle key once using the official `generate_keys` tool and retain it in the local Keychain.
+
+Use `python3 apps/macos/scripts/prepare-update-release.py --help` to prepare the two install packages and their update manifests from a signed Mac app and the matching personal APK. The helper reads the APK metadata with `apkanalyzer` and signs the Mac archive with the matching Sparkle key. The package and manifests belong in the same stable release under the selected tag.

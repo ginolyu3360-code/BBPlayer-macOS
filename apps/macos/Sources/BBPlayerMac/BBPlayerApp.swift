@@ -1,6 +1,7 @@
 import AppKit
 import BBPlayerCore
 import SwiftUI
+import Sparkle
 
 @main struct BBPlayerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -23,6 +24,9 @@ import SwiftUI
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { delegate.updates.check() }.disabled(QAOptions.enabled)
+            }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .textEditing) {
                 Button("搜索歌曲") { model?.searchFocusRequest += 1 }
@@ -88,7 +92,16 @@ import SwiftUI
     weak var mainWindow: NSWindow? { didSet { mainWindow?.delegate = self } }
     var model: AppModel?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { model?.shutdown(); return .terminateNow }
+    let updates = MacUpdates()
+    func applicationDidFinishLaunching(_ notification: Notification) { updates.start() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let reply = updates.prepareToQuit { [weak self] in
+            self?.model?.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        if reply == .terminateNow { model?.shutdown() }
+        return reply
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { if let mainWindow { mainWindow.makeKeyAndOrderFront(nil) } else { model?.reopenWindow?() }; model?.mainWindowVisible = true; model?.updateVisibility(); return true }
     func windowWillClose(_ notification: Notification) { model?.mainWindowVisible = false; model?.updateVisibility() }
     func windowDidMiniaturize(_ notification: Notification) { model?.mainWindowVisible = false; model?.updateVisibility() }
@@ -133,5 +146,195 @@ enum QAOptions {
     static func report(_ payload: [String: Any]) {
         guard enabled, let path = value("--qa-report"), let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return }
         try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+}
+
+
+@MainActor
+final class MacUpdates {
+    static let checkOnLaunchKey = "check-for-updates-on-launch"
+    private var updater: SPUUpdater?
+    private let driver = ConfirmedRestartDriver()
+
+    func start() {
+        guard !QAOptions.enabled, updater == nil,
+              Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") is String,
+              Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") is String else { return }
+        let service = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
+        do {
+            try service.start()
+            updater = service
+            if UserDefaults.standard.object(forKey: Self.checkOnLaunchKey) as? Bool ?? true {
+                service.checkForUpdatesInBackground()
+            }
+        } catch {
+            NSLog("Unable to start the updater: %@", error.localizedDescription)
+        }
+    }
+
+    func check() {
+        if let updater {
+            updater.checkForUpdates()
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "这个版本未配置应用内更新"
+            alert.informativeText = "请使用正式发布的 Mac 安装包。"
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+        }
+    }
+
+    func prepareToQuit(afterCancellation: @escaping () -> Void) -> NSApplication.TerminateReply {
+        driver.prepareToQuit(afterCancellation: afterCancellation)
+    }
+}
+
+@MainActor
+private final class ConfirmedRestartDriver: NSObject, SPUUserDriver {
+    private let standard: any SPUUserDriver = SPUStandardUserDriver(hostBundle: .main, delegate: nil)
+    private var readyReply: ((SPUUserUpdateChoice) -> Void)?
+    private var readyWindow: NSWindow?
+    private var cancelDownload: (() -> Void)?
+    private var isExtracting = false
+    private var quitAfterCancellation: (() -> Void)?
+
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        standard.dismissUpdateInstallation()
+        isExtracting = false
+        readyReply = reply
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 144),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = "BBPlayer 更新"
+        panel.isReleasedWhenClosed = false
+        panel.contentViewController = NSHostingController(rootView: VStack(alignment: .leading, spacing: 14) {
+            Text("新版已准备就绪").font(.headline)
+            Text("可以继续听歌，方便时再重启完成更新。").foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("取消安装") { [weak self] in self?.finish(.skip) }
+                Button("重启完成更新") { [weak self] in self?.finish(.install) }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }.padding(20))
+        readyWindow = panel
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
+        reply(SUUpdatePermissionResponse(automaticUpdateChecks: false, sendSystemProfile: false))
+    }
+
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        standard.showUserInitiatedUpdateCheck(cancellation: cancellation)
+    }
+
+    func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        standard.showUpdateFound(with: appcastItem, state: state) { choice in
+            let manager = FileManager.default
+            let bundle = Bundle.main.bundleURL
+            if choice == .install && (!manager.isWritableFile(atPath: bundle.path) ||
+                !manager.isWritableFile(atPath: bundle.deletingLastPathComponent().path)) {
+                let alert = NSAlert()
+                alert.messageText = "无法替换 BBPlayer"
+                alert.informativeText = "请将 BBPlayer 放在可写的应用程序目录后重试。"
+                alert.addButton(withTitle: "好")
+                alert.runModal()
+                reply(.dismiss)
+                return
+            }
+            reply(choice)
+        }
+    }
+
+    func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
+        standard.showUpdateReleaseNotes(with: downloadData)
+    }
+
+    func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) {
+        standard.showUpdateReleaseNotesFailedToDownloadWithError(error)
+    }
+
+    func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        standard.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+    }
+
+    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        standard.showUpdaterError(error, acknowledgement: acknowledgement)
+    }
+
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        cancelDownload = cancellation
+        standard.showDownloadInitiated(cancellation: cancellation)
+    }
+
+    func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+        standard.showDownloadDidReceiveExpectedContentLength(expectedContentLength)
+    }
+
+    func showDownloadDidReceiveData(ofLength length: UInt64) {
+        standard.showDownloadDidReceiveData(ofLength: length)
+    }
+
+    func showDownloadDidStartExtractingUpdate() {
+        cancelDownload = nil
+        isExtracting = true
+        standard.showDownloadDidStartExtractingUpdate()
+    }
+
+    func showExtractionReceivedProgress(_ progress: Double) {
+        standard.showExtractionReceivedProgress(progress)
+    }
+
+    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        standard.showInstallingUpdate(withApplicationTerminated: applicationTerminated, retryTerminatingApplication: retryTerminatingApplication)
+    }
+
+    func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
+        standard.showUpdateInstalledAndRelaunched(relaunched, acknowledgement: acknowledgement)
+    }
+
+    func showUpdateInFocus() {
+        if let readyWindow { readyWindow.makeKeyAndOrderFront(nil) }
+        else { standard.showUpdateInFocus?() }
+    }
+
+    func prepareToQuit(afterCancellation: @escaping () -> Void) -> NSApplication.TerminateReply {
+        if isExtracting {
+            let alert = NSAlert()
+            alert.messageText = "正在验证更新"
+            alert.informativeText = "验证完成后可以取消安装，再退出 BBPlayer。"
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+            return .terminateCancel
+        }
+        if readyReply != nil {
+            quitAfterCancellation = afterCancellation
+            finish(.skip)
+            return .terminateLater
+        }
+        cancelDownload?()
+        return .terminateNow
+    }
+
+    private func finish(_ choice: SPUUserUpdateChoice) {
+        let reply = readyReply
+        readyReply = nil
+        readyWindow?.close()
+        readyWindow = nil
+        reply?(choice)
+    }
+
+    func dismissUpdateInstallation() {
+        cancelDownload = nil
+        isExtracting = false
+        readyWindow?.close()
+        readyWindow = nil
+        readyReply = nil
+        standard.dismissUpdateInstallation()
+        if let callback = quitAfterCancellation {
+            quitAfterCancellation = nil
+            DispatchQueue.main.async { callback() }
+        }
     }
 }

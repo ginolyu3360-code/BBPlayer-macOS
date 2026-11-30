@@ -19,6 +19,21 @@ import bootSplashColors from './boot-splash-colors.json'
 import { version } from './package.json'
 import { applyPersonalBuildConfig } from './personal-build.js'
 
+const getPersonalUpdateRepository = (): string | undefined => {
+	try {
+		const remote = execSync('git remote get-url origin', {
+			stdio: ['ignore', 'pipe', 'ignore'],
+		})
+			.toString()
+			.trim()
+		return /^(?:https:\/\/github\.com\/|git@github\.com:)([a-z\d-]+\/BBPlayer-macOS)(?:\.git)?$/i.exec(
+			remote,
+		)?.[1]
+	} catch {
+		return undefined
+	}
+}
+
 const IS_DEV = process.env.APP_VARIANT === 'development'
 const IS_PREVIEW = process.env.APP_VARIANT === 'preview'
 const UPDATE_SERVER_URL = 'https://updates.bbplayer.roitium.com'
@@ -324,6 +339,15 @@ export default (): ExpoConfig => {
 		},
 	}
 	return process.env.APP_VARIANT === 'personal'
-		? applyPersonalBuildConfig(config)
+		? (() => {
+				const personal = applyPersonalBuildConfig(config)
+				const personalUpdateRepository = getPersonalUpdateRepository()
+				return personalUpdateRepository
+					? {
+							...personal,
+							extra: { ...personal.extra, personalUpdateRepository },
+						}
+					: personal
+			})()
 		: config
 }

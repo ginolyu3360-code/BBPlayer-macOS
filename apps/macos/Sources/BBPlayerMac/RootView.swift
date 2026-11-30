@@ -121,15 +121,11 @@ struct RootView: View {
             }
             Divider()
             Menu {
-                if model.credentialsNeedUnlock {
-                    Button("解锁已保存登录") { Task { await model.restoreLogin(allowInteraction: true) } }
-                } else {
-                    Button(model.profile == nil ? "登录 Bilibili" : "管理 Bilibili 账号") { model.showLogin = true }
-                }
+                Button(model.profile == nil ? "登录 Bilibili" : "管理 Bilibili 账号") { model.showLogin = true }
                 Button("听歌统计") { navigate(.profile) }
                 SettingsLink { Label("设置", systemImage: "gearshape") }
             } label: {
-                Label(model.profile?.name ?? (model.credentialsNeedUnlock ? "解锁已保存登录" : "Bilibili 账号"), systemImage: "person.crop.circle")
+                Label(model.profile?.name ?? "Bilibili 账号", systemImage: "person.crop.circle")
                     .lineLimit(1)
             }
             .menuStyle(.borderlessButton)

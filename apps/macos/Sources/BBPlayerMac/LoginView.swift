@@ -16,6 +16,7 @@ struct LoginView: View {
             HStack { Text(model.profile == nil ? "登录 Bilibili" : "Bilibili 账号").font(.title2.bold()); Spacer(); Button("完成") { dismiss() } }
             if let profile = model.profile {
                 HStack { Artwork(url: profile.avatarURL).frame(width: 64, height: 64); Text(profile.name).font(.title3); Spacer(); Button("退出登录", role: .destructive) { Task { await model.logout() } } }
+                if model.loginForCurrentSessionOnly { Text("本次登录有效，下次打开后可重新扫码。").font(.caption).foregroundStyle(.secondary) }
             } else {
                 HStack {
                     Spacer()

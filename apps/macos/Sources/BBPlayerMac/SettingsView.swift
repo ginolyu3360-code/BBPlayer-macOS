@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     @State private var cacheSize: Int64 = 0
     @State private var showAccount = false
+    @AppStorage(MacUpdates.checkOnLaunchKey) private var checkForUpdatesOnLaunch = true
     @Environment(\.colorScheme) private var scheme
     @State private var category = Category.playback
 
@@ -80,6 +81,7 @@ struct SettingsView: View {
                 Toggle("显示罗马音", isOn: $model.player.preferences.showRomanization)
                 HStack { Text("歌词偏移"); Spacer(); TextField("秒", value: $model.player.preferences.lyricOffset, format: .number.precision(.fractionLength(1))).frame(width: 80); Text("秒") }
             }
+            Section("更新") { Toggle("打开 BBPlayer 时检查更新", isOn: $checkForUpdatesOnLaunch) }
             Section("视觉") {
                 Picker("外观", selection: $model.player.preferences.appearance) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark") }
                 Toggle("实时音频频谱", isOn: $model.player.preferences.spectrum)
@@ -109,14 +111,10 @@ struct SettingsView: View {
         Form {
             Section("Bilibili") {
                 LabeledContent("账号", value: model.profile?.name ?? "未登录")
-                if model.credentialsNeedUnlock {
-                    Button("解锁已保存登录") { Task { await model.restoreLogin(allowInteraction: true) } }
-                } else {
-                    Button(model.profile == nil ? "登录 Bilibili" : "管理账号") { showAccount = true }
-                }
+                Button(model.profile == nil ? "登录 Bilibili" : "管理账号") { showAccount = true }
             }
             Section("本机数据") {
-                Text("歌单、历史、偏好保存在本机 SQLite；凭据使用 Keychain。需要授权时，点击解锁入口后才会显示系统提示。不上传统计；设备间同步需单独启用并配对。").font(.callout).foregroundStyle(.secondary)
+                Text("歌单、历史、偏好保存在本机 SQLite；凭据使用 Keychain。钥匙串无法静默保存时，本次登录在退出应用后失效。不上传统计；设备间同步需单独启用并配对。").font(.callout).foregroundStyle(.secondary)
             }
         }.formStyle(.grouped)
     }

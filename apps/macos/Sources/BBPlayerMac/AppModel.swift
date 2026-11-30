@@ -4,6 +4,18 @@ import Foundation
 import Observation
 import SwiftUI
 
+struct BilibiliCredentialAccess {
+    var read: () throws -> String?
+    var save: (String) throws -> Void
+    var remove: () throws -> Void
+
+    static let silent = Self(
+        read: { try CredentialStore.read(allowInteraction: false) },
+        save: { try CredentialStore.write($0, allowInteraction: false) },
+        remove: { try CredentialStore.delete(allowInteraction: false) }
+    )
+}
+
 @MainActor @Observable final class AppModel {
     let database: LibraryDatabase
     let backups: LibraryBackup
@@ -39,7 +51,12 @@ import SwiftUI
     var localPlaylists: [Playlist] = []
     var following: [FollowingProfile] = []
     var profile: BilibiliProfile?
-    var credentialsNeedUnlock = false
+    private(set) var loginForCurrentSessionOnly = false
+    @ObservationIgnored private var activeCookie = ""
+    @ObservationIgnored private var accountOperationInProgress = false
+    private let accountDefaults: UserDefaults
+    private let biliCredentials: BilibiliCredentialAccess
+    private static let suppressAccountRestore = "suppress-bilibili-account-restore"
     var openedPlaylist: Playlist?
     var deletedPlaylist: Playlist?
     var page = 1
@@ -71,7 +88,10 @@ import SwiftUI
     @ObservationIgnored private var routeID = UUID()
     @ObservationIgnored private let playlistSortDefaults: UserDefaults
 
-    init(dataRoot: URL? = nil, bilibiliClient: BilibiliClient? = nil, playlistSortDefaults: UserDefaults = .standard) throws {
+    init(dataRoot: URL? = nil, bilibiliClient: BilibiliClient? = nil, playlistSortDefaults: UserDefaults = .standard, accountDefaults: UserDefaults = .standard,
+         biliCredentials: BilibiliCredentialAccess = .silent) throws {
+        self.biliCredentials = biliCredentials
+        self.accountDefaults = accountDefaults
         self.playlistSortDefaults = playlistSortDefaults
         let root = try dataRoot ?? QAOptions.dataRoot ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("com.bbplayer.macos", isDirectory: true)
         database = try LibraryDatabase(url: root.appendingPathComponent("library.sqlite"))
@@ -93,16 +113,21 @@ import SwiftUI
         do { let backups = backups; _ = try await Task.detached { try backups.automaticIfNeeded() }.value }
         catch { message = "自动备份未完成：" + error.localizedDescription }
         if UserDefaults.standard.bool(forKey: "lan-sync-enabled") { lan.enable(allowInteraction: false) }
-        await restoreLogin(allowInteraction: false)
+        await restoreLogin()
         updateVisibility()
     }
-    func restoreLogin(allowInteraction: Bool) async {
+    func restoreLogin() async {
+        guard !accountOperationInProgress, profile == nil,
+              !accountDefaults.bool(forKey: Self.suppressAccountRestore) else { return }
+        accountOperationInProgress = true
+        defer { accountOperationInProgress = false }
+        guard let cookie = try? biliCredentials.read() else { return }
+        await api.setCookie(cookie)
         do {
-            if let cookie = try CredentialStore.read(allowInteraction: allowInteraction) { await api.setCookie(cookie); profile = try await api.profile() }
-            credentialsNeedUnlock = false
+            profile = try await api.profile()
+            activeCookie = cookie
         } catch {
-            if CredentialStore.requiresUserInteraction(error) { credentialsNeedUnlock = true }
-            else { message = error.localizedDescription }
+            await api.setCookie("")
         }
     }
     /// The restore sheet prevents new UI edits while these existing writers drain.
@@ -387,18 +412,42 @@ import SwiftUI
         followedUploader = person; openedPlaylist = nil; tracks = []; following = []; page = 1; loadSection()
     }
     func login(cookie: String) async throws {
-        let previous = try CredentialStore.read() ?? ""
+        guard !accountOperationInProgress else { throw APIError.unavailable("正在读取账号，请稍后再试。") }
+        accountOperationInProgress = true
+        defer { accountOperationInProgress = false }
         await api.setCookie(cookie)
+        let signedInProfile: BilibiliProfile
+        do { signedInProfile = try await api.profile() }
+        catch { await api.setCookie(activeCookie); throw error }
         do {
-            let profile = try await api.profile()
-            try CredentialStore.write(cookie)
-            self.profile = profile; showLogin = false; loadSection()
-            credentialsNeedUnlock = false
-        } catch { await api.setCookie(previous); throw error }
+            try biliCredentials.save(cookie)
+            accountDefaults.removeObject(forKey: Self.suppressAccountRestore)
+            loginForCurrentSessionOnly = false
+        } catch {
+            accountDefaults.set(true, forKey: Self.suppressAccountRestore)
+            loginForCurrentSessionOnly = true
+        }
+        activeCookie = cookie
+        profile = signedInProfile
+        showLogin = false
+        loadSection()
     }
     func logout() async {
-        do { try CredentialStore.delete(); pauseImport(); downloads.pauseAll(); player.pause(); player.stop(); await api.setCookie(""); profile = nil; credentialsNeedUnlock = false; tracks = []; playlists = [] }
-        catch { message = error.localizedDescription }
+        guard !accountOperationInProgress else { return }
+        accountOperationInProgress = true
+        defer { accountOperationInProgress = false }
+        accountDefaults.set(true, forKey: Self.suppressAccountRestore)
+        try? biliCredentials.remove()
+        pauseImport()
+        downloads.pauseAll()
+        player.pause()
+        player.stop()
+        await api.setCookie("")
+        activeCookie = ""
+        profile = nil
+        loginForCurrentSessionOnly = false
+        tracks = []
+        playlists = []
     }
     func loadLyrics(_ track: Track) {
         guard !isRestoringLibrary else { return }
