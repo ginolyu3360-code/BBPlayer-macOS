@@ -242,6 +242,22 @@ public final class LibraryDatabase: LibraryRepository, @unchecked Sendable {
             }
         }
     }
+    public func resumePartIndex(in parts: [Track]) throws -> Int? {
+        guard parts.count > 1 else { return nil }
+        let placeholders = Array(repeating: "?", count: parts.count).joined(separator: ",")
+        return try pool.read { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT track_id,completed FROM history
+                WHERE track_id IN (\(placeholders))
+                ORDER BY started DESC,rowid DESC LIMIT 1
+                """, arguments: StatementArguments(parts.map(\.id))) else { return nil }
+            let trackID: String = row["track_id"]
+            let completed: Bool = row["completed"]
+            guard let index = parts.firstIndex(where: { $0.id == trackID }) else { return nil }
+            let target = completed ? index + 1 : index
+            return parts.indices.contains(target) ? target : nil
+        }
+    }
     public func saveResume(trackID: String, position: Double, rate: Double) throws {
         guard position.isFinite, rate.isFinite else { return }
         try pool.write { try $0.execute(sql: "INSERT INTO resume VALUES(?,?,?) ON CONFLICT(track_id) DO UPDATE SET position=excluded.position,rate=excluded.rate", arguments: [trackID, max(0, position), rate]) }

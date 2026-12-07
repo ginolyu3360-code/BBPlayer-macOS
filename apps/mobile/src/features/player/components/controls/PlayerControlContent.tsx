@@ -85,8 +85,8 @@ export function MainPlaybackControls({
 		if (isPlaying) {
 			// 播放状态立即更新
 			setDebouncedIsPlaying(true)
-		} else {
-			// 暂停状态延迟更新，避免 seek 时短暂闪烁
+		} else if (state !== PlaybackState.BUFFERING) {
+			// Keep the last play/pause icon during buffering; the spinner has its own delay.
 			playingTimeoutRef.current = setTimeout(() => {
 				setDebouncedIsPlaying(false)
 			}, 200)
@@ -96,7 +96,7 @@ export function MainPlaybackControls({
 				clearTimeout(playingTimeoutRef.current)
 			}
 		}
-	}, [isPlaying])
+	}, [isPlaying, state])
 
 	useEffect(() => {
 		if (isFirstMount.current) {
@@ -198,6 +198,7 @@ export function MainPlaybackControls({
 							void analyticsService.logPlayerAction('play')
 						}
 					} catch (e) {
+						setDebouncedIsPlaying(debouncedIsPlaying)
 						toastAndLogError('播放操作失败', e, 'UI.Player.Controls')
 					}
 				}}

@@ -59,11 +59,12 @@ export const usePlaylistLists = () => {
 	})
 }
 
-export const usePlaylistContents = (playlistId: number) => {
+export const usePlaylistContents = (playlistId: number, enabled = true) => {
 	return useQuery({
 		queryKey: playlistKeys.playlistAllContents(playlistId),
 		queryFn: () =>
 			returnOrThrowAsync(playlistService.getPlaylistTracks(playlistId)),
+		enabled,
 	})
 }
 

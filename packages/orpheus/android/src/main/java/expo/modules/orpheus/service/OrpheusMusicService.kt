@@ -80,6 +80,7 @@ class OrpheusMusicService : MediaLibraryService() {
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private var lastTrackFinishedAt: Long = 0
+    private var finishedAtQueueEndId: String? = null
     private val durationCache = mutableMapOf<String, Long>()
     lateinit var shuffleManager: ShuffleManager
     lateinit var lyricsManager: UnifiedLyricsManager
@@ -661,6 +662,9 @@ class OrpheusMusicService : MediaLibraryService() {
                 android.util.Log.d("StatusBarLyrics", "[Service] onIsPlayingChanged: $isPlaying | state=${player?.playbackState} mediaId=${player?.currentMediaItem?.mediaId}")
                 lyricsManager.setPlaybackState(isPlaying)
                 if (isPlaying) {
+                    if (finishedAtQueueEndId == player?.currentMediaItem?.mediaId) {
+                        finishedAtQueueEndId = null
+                    }
                     serviceHandler.removeCallbacks(lyricsUpdateRunnable)
                     serviceHandler.post(lyricsUpdateRunnable)
                     serviceHandler.removeCallbacks(resumeSaveRunnable)
@@ -741,6 +745,13 @@ class OrpheusMusicService : MediaLibraryService() {
                 val lastMediaItem = oldPosition.mediaItem ?: return
                 val currentTime = System.currentTimeMillis()
 
+                // Queue end has no transition. If the finished item is later replaced,
+                // do not write a second history entry or recreate its resume point.
+                if ((trackChanged || isIndexChanged) && lastMediaItem.mediaId == finishedAtQueueEndId) {
+                    finishedAtQueueEndId = null
+                    return
+                }
+
                 // Debounce
                 if ((currentTime - lastTrackFinishedAt) < 200) {
                     return
@@ -780,9 +791,15 @@ class OrpheusMusicService : MediaLibraryService() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    // 队列最后一首自然播放完毕：清除断点
                     serviceHandler.removeCallbacks(resumeSaveRunnable)
-                    player?.currentMediaItem?.let { TrackResumeStorage.clear(it.mediaId) }
+                    val current = player ?: return
+                    val item = current.currentMediaItem ?: return
+                    TrackResumeStorage.clear(item.mediaId)
+                    val durationMs = resolveDurationMs(item) ?: return
+                    if (finishedAtQueueEndId == item.mediaId) return
+                    finishedAtQueueEndId = item.mediaId
+                    val durationSeconds = durationMs / 1000.0
+                    sendTrackFinishedEvent(item.mediaId, durationSeconds, durationSeconds)
                 } else if (playbackState == Player.STATE_IDLE) {
                     serviceHandler.removeCallbacks(resumeSaveRunnable)
                 }
@@ -803,6 +820,7 @@ class OrpheusMusicService : MediaLibraryService() {
      */
     fun saveCurrentResumeRecord() {
         val player = player ?: return
+        if (player.playbackState == Player.STATE_ENDED) return
         val item = player.currentMediaItem ?: return
         val durationMs = resolveDurationMs(item) ?: return
         TrackResumeStorage.save(item.mediaId, player.currentPosition / 1000.0, durationMs / 1000.0)

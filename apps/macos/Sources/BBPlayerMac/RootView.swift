@@ -208,6 +208,9 @@ struct RootView: View {
                 let local = model.openedPlaylist?.kind == "local"
                 let filtered = local && !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button(local ? (filtered ? "播放筛选结果" : "播放全部") : "播放已加载") { model.playCollection() }
+                if model.canContinueParts {
+                    Button("续播分 P") { model.continueParts() }
+                }
                 Menu("更多") {
                     Button(local ? (filtered ? "筛选结果加入队列" : "全部加入队列") : "已加载歌曲加入队列") { model.enqueueCollection() }
                     Button(local ? (filtered ? "下载筛选结果" : "下载全部离线音频") : "下载已加载歌曲") { model.downloadCollection() }

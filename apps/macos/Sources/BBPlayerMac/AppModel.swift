@@ -214,6 +214,22 @@ import Observation
         do { let all = try collectionTracks(); if !all.isEmpty { player.setQueue(all) } }
         catch { message = error.localizedDescription }
     }
+    var canContinueParts: Bool {
+        guard section == .multipart, openedPlaylist == nil, tracks.count > 1, let first = tracks.first else { return false }
+        return tracks.allSatisfy { $0.source == "bilibili" && $0.bvid == first.bvid && $0.cid != nil }
+    }
+    func continueParts() {
+        guard !isRestoringLibrary, !busy, canContinueParts else { return }
+        if let current = player.currentTrack, tracks.contains(where: { $0.id == current.id }),
+           player.isPlaybackRequested { return }
+        do {
+            guard let index = try database.resumePartIndex(in: tracks) else {
+                message = "没有可续播的分 P。"
+                return
+            }
+            player.setQueue(tracks, index: index)
+        } catch { message = error.localizedDescription }
+    }
     func enqueueCollection() {
         do { let added = player.enqueue(try collectionTracks()); message = "已加入队列 \(added) 首歌曲，已跳过重复项。" }
         catch { message = error.localizedDescription }

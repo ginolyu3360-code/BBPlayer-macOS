@@ -1,6 +1,17 @@
 import * as Sentry from '@sentry/react-native'
 import type { SQL } from 'drizzle-orm'
-import { and, count, desc, eq, inArray, lt, or, sql, sum } from 'drizzle-orm'
+import {
+	and,
+	count,
+	desc,
+	eq,
+	inArray,
+	isNotNull,
+	lt,
+	or,
+	sql,
+	sum,
+} from 'drizzle-orm'
 import { type ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
 import { Result, ResultAsync, err, errAsync, okAsync } from 'neverthrow'
 
@@ -45,6 +56,25 @@ type SelectTrackWithMetadata = SelectTrackBase & {
 
 export class TrackService {
 	constructor(private readonly db: DBLike) {}
+
+	public getLatestPartPlayback(bvid: string) {
+		const { bilibiliMetadata, playHistory } = schema
+		return (
+			this.db
+				.select({ cid: bilibiliMetadata.cid, completed: playHistory.completed })
+				.from(bilibiliMetadata)
+				.innerJoin(
+					playHistory,
+					eq(playHistory.trackId, bilibiliMetadata.trackId),
+				)
+				.where(
+					and(eq(bilibiliMetadata.bvid, bvid), isNotNull(bilibiliMetadata.cid)),
+				)
+				.orderBy(desc(playHistory.startTime), desc(playHistory.id))
+				.limit(1)
+				.get() ?? null
+		)
+	}
 
 	/**
 	 * 返回一个使用新数据库连接（例如事务）的新实例。

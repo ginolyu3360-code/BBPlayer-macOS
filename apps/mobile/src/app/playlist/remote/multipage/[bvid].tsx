@@ -1,10 +1,11 @@
+import { Orpheus } from '@bbplayer/orpheus'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import { useImage } from 'expo-image'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import * as WebBrowser from 'expo-web-browser'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshControl, StyleSheet, View } from 'react-native'
-import { Appbar, useTheme } from 'react-native-paper'
+import { Appbar, Button, useTheme } from 'react-native-paper'
 
 import { FlashingTrackListItem } from '@/features/playlist/remote/components/FlashingTrackListItem'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
@@ -15,6 +16,7 @@ import useCheckLinkedToPlaylist from '@/features/playlist/remote/hooks/useCheckL
 import { usePlaylistMenu } from '@/features/playlist/remote/hooks/usePlaylistMenu'
 import { useRemotePlaylist } from '@/features/playlist/remote/hooks/useRemotePlaylist'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
+import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
 import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import { usePlaylistSync } from '@/hooks/mutations/db/playlist'
 import {
@@ -32,6 +34,7 @@ import type {
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack, Track } from '@/types/core/media'
 import type { ListRenderItemInfoWithExtraData } from '@/types/legendlist'
+import { toastAndLogError } from '@/utils/error-handling'
 import * as Haptics from '@/utils/haptics'
 import { resolveBilibiliImageUrl } from '@/utils/imageUrl'
 import toast from '@/utils/toast'
@@ -108,6 +111,7 @@ export default function MultipagePage() {
 		}
 		return rawMultipageData.map((item) => mapApiItemToTrack(item, videoData))
 	}, [rawMultipageData, videoData])
+	const resume = useMultiPageResume(bvid, tracksData)
 
 	const coverRef = useImage(resolveBilibiliImageUrl(videoData?.pic) ?? '', {
 		onError: () => void 0,
@@ -303,27 +307,58 @@ export default function MultipagePage() {
 					selection={selection}
 					showItemCover={false}
 					ListHeaderComponent={
-						<PlaylistHeader
-							cover={coverRef ?? undefined}
-							title={videoData.title}
-							subtitles={`${videoData.owner.name}\u2009•\u2009${tracksData.length}\u2009首歌曲`}
-							description={videoData.desc}
-							onClickMainButton={handleSync}
-							mainButtonIcon={'sync'}
-							secondaryButtonText='打开原视频'
-							secondaryButtonIcon='open-in-new'
-							onClickSecondaryButton={() =>
-								void WebBrowser.openBrowserAsync(
-									`https://www.bilibili.com/video/${bvid}`,
-								)
-							}
-							linkedPlaylistId={linkedPlaylistId}
-							id={bv2av(bvid)}
-							primaryButtonColor={primaryButtonColor}
-							primaryButtonTextColor={primaryButtonTextColor}
-							secondaryButtonContainerColor={secondaryButtonContainerColor}
-							secondaryButtonIconColor={secondaryButtonIconColor}
-						/>
+						<>
+							<PlaylistHeader
+								cover={coverRef ?? undefined}
+								title={videoData.title}
+								subtitles={`${videoData.owner.name}\u2009•\u2009${tracksData.length}\u2009首歌曲`}
+								description={videoData.desc}
+								onClickMainButton={handleSync}
+								mainButtonIcon={'sync'}
+								secondaryButtonText='打开原视频'
+								secondaryButtonIcon='open-in-new'
+								onClickSecondaryButton={() =>
+									void WebBrowser.openBrowserAsync(
+										`https://www.bilibili.com/video/${bvid}`,
+									)
+								}
+								linkedPlaylistId={linkedPlaylistId}
+								id={bv2av(bvid)}
+								primaryButtonColor={primaryButtonColor}
+								primaryButtonTextColor={primaryButtonTextColor}
+								secondaryButtonContainerColor={secondaryButtonContainerColor}
+								secondaryButtonIconColor={secondaryButtonIconColor}
+							/>
+							{resume && !selectMode && (
+								<Button
+									icon={resume.listening ? 'crosshairs-gps' : 'play'}
+									onPress={() => {
+										if (resume.listening) {
+											const index = tracksData.indexOf(resume.part)
+											if (index >= 0)
+												void listRef.current?.scrollToIndex({
+													index,
+													animated: true,
+												})
+										} else if (resume.inPlayer) {
+											void Orpheus.play().catch((error) =>
+												toastAndLogError(
+													'分 P 续播失败',
+													error,
+													'UI.Playlist.Multipage',
+												),
+											)
+										} else {
+											void playTrack(resume.part)
+										}
+									}}
+								>
+									{resume.listening
+										? '定位当前分 P'
+										: `续播 · ${resume.part.title}`}
+								</Button>
+							)}
+						</>
 					}
 					refreshControl={
 						<RefreshControl

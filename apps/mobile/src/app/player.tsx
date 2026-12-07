@@ -28,6 +28,7 @@ import {
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { LyricsErrorBoundary } from '@/features/player/components/lyrics/LyricsErrorBoundary'
 import Lyrics from '@/features/player/components/lyrics/PlayerLyrics'
 import { PlayerChaptersSheet } from '@/features/player/components/main/PlayerChaptersSheet'
 import { PlayerHeader } from '@/features/player/components/main/PlayerHeader'
@@ -368,10 +369,14 @@ export default function PlayerPage() {
 													key='lyrics'
 													style={styles.tabView}
 												>
-													<Lyrics
-														currentIndex={index}
-														onPressBackground={() => jumpTo('main')}
-													/>
+													<LyricsErrorBoundary
+														trackKey={currentTrack?.uniqueKey}
+													>
+														<Lyrics
+															currentIndex={index}
+															onPressBackground={() => jumpTo('main')}
+														/>
+													</LyricsErrorBoundary>
 												</View>,
 											]),
 								]}

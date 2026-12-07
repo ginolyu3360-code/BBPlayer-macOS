@@ -74,6 +74,22 @@ final class LibraryWorkflowTests: XCTestCase {
         XCTAssertEqual(try db.recentTracks().count, 1, "Recent songs remain distinct from session history")
     }
 
+    func testPartResumeUsesMostRecentMatchingSession() throws {
+        let db = try LibraryDatabase(url: root.appendingPathComponent("db"))
+        let parts = [42, 19, 73].map { Track(bvid: "series", cid: Int64($0), title: "Part \($0)") }
+        let started = Date(timeIntervalSince1970: 1_000)
+        XCTAssertNil(try db.resumePartIndex(in: parts))
+        try db.checkpointHistory(id: "first", track: parts[0], started: started, listened: 20, completed: false)
+        XCTAssertEqual(try db.resumePartIndex(in: parts), 0)
+        try db.checkpointHistory(id: "first", track: parts[0], started: started, listened: 120, completed: true)
+        XCTAssertEqual(try db.resumePartIndex(in: parts), 1)
+        let unrelated = Track(bvid: "other", cid: 19, title: "Another video")
+        try db.checkpointHistory(id: "other", track: unrelated, started: started.addingTimeInterval(30), listened: 20, completed: false)
+        XCTAssertEqual(try db.resumePartIndex(in: parts), 1)
+        try db.checkpointHistory(id: "final", track: parts[2], started: started.addingTimeInterval(60), listened: 120, completed: true)
+        XCTAssertNil(try db.resumePartIndex(in: parts))
+    }
+
     @MainActor func testBatchQueueAndDownloadsPersistWithoutDuplicates() throws {
         let db = try LibraryDatabase(url: root.appendingPathComponent("db"))
         let cache = try AudioCache(root: root.appendingPathComponent("cache"))

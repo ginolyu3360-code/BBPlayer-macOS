@@ -15,7 +15,7 @@ import {
 	useState,
 } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { Appbar, MD3Theme, Text, useTheme } from 'react-native-paper'
+import { Appbar, Button, MD3Theme, Text, useTheme } from 'react-native-paper'
 import { Searchbar as SearchBar } from 'react-native-paper'
 import Animated, {
 	useAnimatedStyle,
@@ -37,6 +37,7 @@ import { SyncFailuresSheet } from '@/features/playlist/local/components/SyncFail
 import { useLocalPlaylistMenu } from '@/features/playlist/local/hooks/useLocalPlaylistMenu'
 import { useLocalPlaylistPlayer } from '@/features/playlist/local/hooks/useLocalPlaylistPlayer'
 import { useTrackSelection } from '@/features/playlist/local/hooks/useTrackSelection'
+import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
 import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import {
 	useBatchDeleteTracksFromLocalPlaylist,
@@ -49,6 +50,7 @@ import {
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import {
 	useAllPlaylistsContainingTrack,
+	usePlaylistContents,
 	usePlaylistContentsInfinite,
 	usePlaylistMetadata,
 	useSearchTracksInPlaylist,
@@ -67,7 +69,7 @@ import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { CustomError } from '@/lib/errors'
 import { playlistService } from '@/lib/services/playlistService'
-import type { Track } from '@/types/core/media'
+import type { BilibiliTrack, Track } from '@/types/core/media'
 import { toastAndLogError } from '@/utils/error-handling'
 import * as Haptics from '@/utils/haptics'
 import { resolveBilibiliImageUrl } from '@/utils/imageUrl'
@@ -553,6 +555,22 @@ function LocalPlaylistContent({
 		Number(id),
 		isOffline,
 		playableOfflineKeys,
+	)
+	const { data: resumeTracks } = usePlaylistContents(
+		Number(id),
+		playlistMetadata.type === 'multi_page',
+	)
+	const resumeParts = (resumeTracks ?? []).filter(
+		(track): track is BilibiliTrack =>
+			track.source === 'bilibili' && track.bilibiliMetadata.isMultiPage,
+	)
+	const resumeBvid = resumeParts[0]?.bilibiliMetadata.bvid
+	const resume = useMultiPageResume(
+		playlistMetadata.type === 'multi_page' &&
+			resumeParts.every((track) => track.bilibiliMetadata.bvid === resumeBvid)
+			? resumeBvid
+			: undefined,
+		resumeParts,
 	)
 	const pullingIcon = useMemo(
 		() => () => (
@@ -1233,6 +1251,29 @@ function LocalPlaylistContent({
 								secondaryButtonContainerColor={secondaryButtonContainerColor}
 								secondaryButtonIconColor={secondaryButtonIconColor}
 							/>
+							{resume &&
+								!resume.listening &&
+								!selectMode &&
+								!startSearch &&
+								resume.part.bilibiliMetadata.videoIsValid &&
+								(resume.inPlayer ||
+									!isOffline ||
+									playableOfflineKeys.has(resume.part.uniqueKey)) && (
+									<Button
+										icon='play'
+										onPress={() => {
+											if (resume.inPlayer) {
+												void Orpheus.play().catch((error) =>
+													toastAndLogError('分 P 续播失败', error, SCOPE),
+												)
+											} else {
+												handleTrackPress(resume.part)
+											}
+										}}
+									>
+										续播 · {resume.part.title}
+									</Button>
+								)}
 							{isSharedLoggedOut && (
 								<View
 									style={[

@@ -254,12 +254,7 @@ class ExpoOrpheusModule : Module() {
             LoudnessStorage.initialize(context)
             TrackResumeStorage.initialize(context)
             expo.modules.orpheus.manager.CachedUriManager.initialize(context)
-            val sessionToken = SessionToken(
-                context,
-                ComponentName(context, OrpheusMusicService::class.java)
-            )
-            controllerFuture = MediaController.Builder(context, sessionToken)
-                .setApplicationLooper(Looper.getMainLooper()).buildAsync()
+            controllerFuture = connectController(context)
 
 
             OrpheusMusicService.addOnServiceReadyListener { service ->
@@ -327,6 +322,8 @@ class ExpoOrpheusModule : Module() {
                 mainHandler.removeCallbacks(progressSaveRunnable)
                 mainHandler.removeCallbacks(downloadProgressRunnable)
                 controllerFuture?.let { MediaController.releaseFuture(it) }
+                controllerFuture = null
+                cachedAppContext = null
                 downloadManager?.removeListener(downloadListener)
                 player?.removeListener(playerListener)
                 OrpheusMusicService.removeOnServiceReadyListener { }
@@ -1477,8 +1474,27 @@ class ExpoOrpheusModule : Module() {
         }
     }
 
+    private fun connectController(context: Context): ListenableFuture<MediaController> {
+        val token = SessionToken(context, ComponentName(context, OrpheusMusicService::class.java))
+        return MediaController.Builder(context, token)
+            .setApplicationLooper(Looper.getMainLooper())
+            .buildAsync()
+    }
+
     private suspend fun awaitController() {
-        val future = controllerFuture ?: throw ControllerNotInitializedException()
+        val future = withContext(Dispatchers.Main.immediate) {
+            val context = cachedAppContext ?: throw ControllerNotInitializedException()
+            val existing = controllerFuture
+            // Reuse an in-flight connection. A failed or disconnected one must not
+            // prevent subsequent user actions from reconnecting to the media session.
+            if (existing != null && (!existing.isDone ||
+                    runCatching { existing.get().isConnected }.getOrDefault(false))) {
+                existing
+            } else {
+                existing?.let { MediaController.releaseFuture(it) }
+                connectController(context).also { controllerFuture = it }
+            }
+        }
         suspendCancellableCoroutine<Unit> { continuation ->
             future.addListener({
                 try {
