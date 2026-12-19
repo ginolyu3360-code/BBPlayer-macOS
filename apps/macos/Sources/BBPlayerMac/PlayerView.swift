@@ -129,23 +129,72 @@ struct PlayerView: View {
 }
 struct LyricScrollView: View {
     @Bindable var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var following = true
     private var presentation: LyricPresentation { (model.player.preferences.lyricPresentation ?? LyricPresentation()).normalized }
     private var position: Double { model.player.position + model.player.preferences.lyricOffset }
     private var index: Int? { model.player.lyrics.index(at: position) }
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: presentation.spacing) {
-                    if model.player.lyrics.lines.isEmpty { ContentUnavailableView("暂无歌词", systemImage: "text.quote", description: Text(model.lyricMessage ?? "正在寻找歌词，也可以手动匹配。")).frame(maxWidth: .infinity, minHeight: 220) }
-                    ForEach(Array(model.player.lyrics.lines.enumerated()), id: \.offset) { i, line in
-                        VStack(alignment: .leading, spacing: 6) {
-                            WordLine(line: line, position: position + model.player.lyrics.offset, active: i == index, accent: presentation.accent).font(.system(size: presentation.fontSize * (i == index ? 1 : 0.84), weight: .bold))
-                            if model.player.preferences.showRomanization, let roman = line.romanization { Text(roman).font(.system(size: presentation.fontSize * presentation.translationRatio)).foregroundStyle(.secondary) }
-                            if model.player.preferences.showTranslation, let translation = line.translation { Text(translation).font(.system(size: presentation.fontSize * presentation.translationRatio)).foregroundStyle(.secondary) }
-                        }.opacity(i == index ? 1 : 0.42).frame(maxWidth: .infinity, alignment: .leading).id(i).contentShape(Rectangle()).onTapGesture { model.player.seek(to: max(0, line.start - model.player.lyrics.offset - model.player.preferences.lyricOffset)) }
-                    }
-                }.padding(.vertical, 80).padding(.horizontal, 12)
-            }.mask(LinearGradient(colors: presentation.edgeMask ? [.clear,.black,.black,.clear] : [.black,.black,.black,.black], startPoint: .top, endPoint: .bottom)).scrollIndicators(.hidden).onChange(of: index) { _, value in if let value { withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(value, anchor: .center) } } }
+            VStack(spacing: 0) {
+                if !model.player.lyrics.lines.isEmpty {
+                    HStack {
+                        if following && model.player.lyrics.isInInterlude(at: position) {
+                            Label("间奏", systemImage: "music.note").foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(following ? "自由浏览" : "回到当前歌词") {
+                            following.toggle()
+                            if following { align(proxy, animated: true) }
+                        }.buttonStyle(.borderless)
+                    }.font(.caption).padding(.horizontal, 12)
+                }
+                observeUserScroll(ScrollView {
+                    LazyVStack(alignment: .leading, spacing: presentation.spacing) {
+                        if model.player.lyrics.lines.isEmpty { ContentUnavailableView("暂无歌词", systemImage: "text.quote", description: Text(model.lyricMessage ?? "正在寻找歌词，也可以手动匹配。")).frame(maxWidth: .infinity, minHeight: 220) }
+                        ForEach(Array(model.player.lyrics.lines.enumerated()), id: \.offset) { i, line in
+                            VStack(alignment: .leading, spacing: 6) {
+                                WordLine(line: line, position: position + model.player.lyrics.offset, active: i == index, accent: presentation.accent).font(.system(size: presentation.fontSize * (i == index ? 1 : 0.84), weight: .bold))
+                                if model.player.preferences.showRomanization, let roman = line.romanization { Text(roman).font(.system(size: presentation.fontSize * presentation.translationRatio)).foregroundStyle(.secondary) }
+                                if model.player.preferences.showTranslation, let translation = line.translation { Text(translation).font(.system(size: presentation.fontSize * presentation.translationRatio)).foregroundStyle(.secondary) }
+                            }.opacity(i == index ? 1 : 0.42).frame(maxWidth: .infinity, alignment: .leading).id(i).contentShape(Rectangle()).onTapGesture {
+                                model.player.seek(to: max(0, line.start - model.player.lyrics.offset - model.player.preferences.lyricOffset))
+                                following = true
+                                scroll(proxy, to: i, animated: true)
+                            }
+                        }
+                    }.padding(.vertical, 80).padding(.horizontal, 12)
+                })
+                .mask(LinearGradient(colors: presentation.edgeMask ? [.clear,.black,.black,.clear] : [.black,.black,.black,.black], startPoint: .top, endPoint: .bottom))
+                .scrollIndicators(.hidden)
+            }
+            .onAppear { align(proxy, animated: false) }
+            .onChange(of: index) { _, _ in if following { align(proxy, animated: true) } }
+            .onChange(of: model.player.currentTrack?.id) { _, _ in
+                following = true
+                align(proxy, animated: false)
+            }
+        }
+    }
+    @ViewBuilder
+    private func observeUserScroll<Content: View>(_ content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .interacting { following = false }
+            }
+        } else {
+            content
+        }
+    }
+    private func align(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard !model.player.lyrics.lines.isEmpty else { return }
+        scroll(proxy, to: index ?? 0, animated: animated)
+    }
+    private func scroll(_ proxy: ScrollViewProxy, to index: Int, animated: Bool) {
+        if animated && !reduceMotion {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.88)) { proxy.scrollTo(index, anchor: .center) }
+        } else {
+            proxy.scrollTo(index, anchor: .center)
         }
     }
 }
@@ -159,8 +208,16 @@ struct WordLine: View {
         else {
             line.words.reduce(Text("")) { result, word in
                 let fraction = max(0, min(1, (position - word.start) / max(0.01, word.end - word.start)))
-                return result + Text(word.text).foregroundColor(fraction >= 1 ? .primary : fraction > 0 ? (accent ? MD.accent : .primary) : .secondary.opacity(0.55))
+                return result + Text(word.text).foregroundColor(wordColor(fraction))
             }
         }
+    }
+    private func wordColor(_ fraction: Double) -> Color {
+        if fraction >= 1 { return .primary }
+        let pending = Color.secondary.opacity(0.55)
+        if fraction <= 0 { return pending }
+        let highlight = accent ? MD.accent : Color.primary
+        if #available(macOS 15, *) { return pending.mix(with: highlight, by: fraction) }
+        return highlight.opacity(0.55 + 0.45 * fraction)
     }
 }

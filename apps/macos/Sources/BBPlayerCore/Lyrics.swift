@@ -29,6 +29,15 @@ public struct LyricDocument: Codable, Sendable {
         while low < high { let mid = (low + high) / 2; if lines[mid].start <= position + offset { low = mid + 1 } else { high = mid } }
         return max(0, low - 1)
     }
+    public func isInInterlude(at position: Double) -> Bool {
+        let time = position + offset
+        let current = index(at: position)
+        let next = current.map { $0 + 1 } ?? 0
+        guard lines.indices.contains(next) else { return false }
+        let start = current.map { lines[$0].end } ?? 0
+        if let current, start < lines[current].start { return false }
+        return time >= start && lines[next].start - start >= 4
+    }
 }
 public enum LyricsParser {
     public static func timestamp(_ input: String) -> Double? {

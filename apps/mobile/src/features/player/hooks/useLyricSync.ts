@@ -1,139 +1,119 @@
 import { Orpheus } from '@bbplayer/orpheus'
 import type { LyricLine } from '@bbplayer/splash'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
-import { useAnimatedReaction, useSharedValue } from 'react-native-reanimated'
-import { scheduleOnRN } from 'react-native-worklets'
+import { useSharedValue } from 'react-native-reanimated'
 
+import { locateLyric } from '@/features/player/utils/lyricTimeline'
 import playerProgressEmitter from '@/lib/player/progressListener'
+import { toastAndLogError } from '@/utils/error-handling'
 
 export default function useLyricSync(
-	lyrics: LyricLine[],
+	lyrics: readonly LyricLine[],
 	scrollToIndex: (index: number, animated?: boolean) => void,
-	offset: number, // 单位秒
+	offset: number,
 	enabled: boolean,
+	trackKey: string | undefined,
 ) {
-	const currentLyricIndex = useSharedValue(0)
-	const isManualScrollingRef = useRef(false)
-	const manualScrollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
-		null,
-	)
-	const isActiveRef = useRef(true)
-	const latestJumpRequestRef = useRef(0)
+	const currentLyricIndex = useSharedValue(-1)
+	const following = useRef(true)
+	const [isFollowing, setIsFollowing] = useState(true)
+	const [isInterlude, setIsInterlude] = useState(false)
+	const latestJumpRequest = useRef(0)
+	const invalidateSeek = useCallback(() => {
+		latestJumpRequest.current += 1
+	}, [])
 
-	const onUserScrollStart = useCallback(() => {
+	const alignCurrentLyric = useCallback(
+		(animated = true) => {
+			const index = currentLyricIndex.get()
+			if (enabled && following.current)
+				scrollToIndex(Math.max(0, index), animated)
+		},
+		[currentLyricIndex, enabled, scrollToIndex],
+	)
+
+	const browseLyrics = useCallback(() => {
 		if (!lyrics.length) return
-		if (manualScrollTimeoutRef.current) {
-			clearTimeout(manualScrollTimeoutRef.current)
-			manualScrollTimeoutRef.current = null
-		}
-		isManualScrollingRef.current = true
+		following.current = false
+		setIsFollowing(false)
 	}, [lyrics.length])
 
-	const onUserScrollEnd = useCallback(() => {
-		if (!lyrics.length) return
-		if (manualScrollTimeoutRef.current)
-			clearTimeout(manualScrollTimeoutRef.current)
+	const followLyrics = useCallback(() => {
+		following.current = true
+		setIsFollowing(true)
+		alignCurrentLyric()
+	}, [alignCurrentLyric])
 
-		manualScrollTimeoutRef.current = setTimeout(() => {
-			manualScrollTimeoutRef.current = null
-			isManualScrollingRef.current = false
-
-			scrollToIndex(currentLyricIndex.get(), true)
-		}, 2000)
-	}, [lyrics.length, scrollToIndex, currentLyricIndex])
+	useEffect(() => {
+		following.current = true
+		setIsFollowing(true)
+		setIsInterlude(false)
+		currentLyricIndex.set(-1)
+		return invalidateSeek
+	}, [trackKey, currentLyricIndex, invalidateSeek])
 
 	const handleJumpToLyric = useCallback(
 		async (index: number) => {
-			if (lyrics.length === 0) return
-			if (!lyrics[index]) return
-			const requestId = ++latestJumpRequestRef.current
-			await Orpheus.seekTo(lyrics[index].startTime / 1000 - offset)
-			if (latestJumpRequestRef.current !== requestId) return
-			if (manualScrollTimeoutRef.current) {
-				clearTimeout(manualScrollTimeoutRef.current)
-				manualScrollTimeoutRef.current = null
-			}
-			isManualScrollingRef.current = false
-			currentLyricIndex.set(index)
-			if (!enabled) return
-			if (isManualScrollingRef.current || manualScrollTimeoutRef.current) return
-			scrollToIndex(index, true)
-		},
-		[lyrics, offset, enabled, scrollToIndex, currentLyricIndex],
-	)
-
-	const findIndexForTime = useCallback(
-		(timestamp: number) => {
-			let lo = 0,
-				hi = lyrics.length - 1,
-				ans = 0
-			while (lo <= hi) {
-				const mid = Math.floor((lo + hi) / 2)
-				if (lyrics[mid].startTime / 1000 <= timestamp) {
-					ans = mid
-					lo = mid + 1
-				} else {
-					hi = mid - 1
+			const line = lyrics[index]
+			if (!line) return
+			const requestId = ++latestJumpRequest.current
+			try {
+				await Orpheus.seekTo(Math.max(0, line.startTime / 1000 - offset))
+				if (latestJumpRequest.current !== requestId) return
+				currentLyricIndex.set(index)
+				setIsInterlude(false)
+				followLyrics()
+			} catch (error) {
+				if (latestJumpRequest.current === requestId) {
+					toastAndLogError('跳转歌词失败', error, 'Lyrics')
 				}
 			}
-			return Math.max(0, Math.min(ans, lyrics.length - 1))
 		},
-		[lyrics],
-	)
-
-	// ponytail: animated reaction to scroll on index change without React state
-	useAnimatedReaction(
-		() => currentLyricIndex.value,
-		(index, prevIndex) => {
-			if (index === prevIndex) return
-			if (!enabled) return
-			if (isManualScrollingRef.current || manualScrollTimeoutRef.current) return
-			scheduleOnRN(scrollToIndex, index, true)
-		},
-		[enabled, scrollToIndex],
+		[lyrics, offset, currentLyricIndex, followLyrics],
 	)
 
 	useEffect(() => {
-		const appStateSub = AppState.addEventListener('change', (nextAppState) => {
-			isActiveRef.current = nextAppState === 'active'
-		})
-		const handler = playerProgressEmitter.subscribe('progress', (data) => {
-			if (!enabled) return
+		if (!enabled || !lyrics.length) return
+		let disposed = false
+		let receivedProgress = false
+		const update = (position: number, animated: boolean) => {
+			if (disposed || AppState.currentState !== 'active') return
+			const time = (position + offset) * 1000
+			if (!Number.isFinite(time)) return
 
-			const offsetedPosition = data.position + offset
-			if (!isActiveRef.current || offsetedPosition <= 0) return
-			const index = findIndexForTime(offsetedPosition)
-			currentLyricIndex.set(index)
-		})
-		return () => {
-			handler()
-			appStateSub.remove()
-		}
-	}, [enabled, findIndexForTime, offset, currentLyricIndex])
-
-	useEffect(() => {
-		if (!enabled) return
-		void Orpheus.getPosition().then((data) => {
-			const offsetedPosition = data + offset
-			if (!isActiveRef.current || offsetedPosition <= 0) return
-			const index = findIndexForTime(offsetedPosition)
-			currentLyricIndex.set(index)
-		})
-	}, [enabled, findIndexForTime, offset, currentLyricIndex])
-
-	useEffect(() => {
-		return () => {
-			if (manualScrollTimeoutRef.current) {
-				clearTimeout(manualScrollTimeoutRef.current)
+			const { index, isInterlude: inGap } = locateLyric(lyrics, time)
+			setIsInterlude(inGap)
+			if (index !== currentLyricIndex.get()) {
+				currentLyricIndex.set(index)
+				alignCurrentLyric(animated)
 			}
 		}
-	}, [])
+		const unsubscribe = playerProgressEmitter.subscribe(
+			'progress',
+			({ position }) => {
+				receivedProgress = true
+				update(position, true)
+			},
+		)
+		void Orpheus.getPosition()
+			.then((position) => {
+				if (!receivedProgress) update(position, false)
+			})
+			.catch(() => undefined)
+		return () => {
+			disposed = true
+			unsubscribe()
+		}
+	}, [alignCurrentLyric, currentLyricIndex, enabled, lyrics, offset])
 
 	return {
 		currentLyricIndex,
 		handleJumpToLyric,
-		onUserScrollStart,
-		onUserScrollEnd,
+		browseLyrics,
+		followLyrics,
+		alignCurrentLyric,
+		isFollowing,
+		isInterlude,
 	}
 }

@@ -154,6 +154,7 @@ public struct PlayerPreferences: Codable, Sendable {
     public var showRomanization = true
     public var audioQuality: AudioQuality? = nil
     public var equalizer: AudioEqualizerSettings? = nil
+    public var equalizerPresets: [CustomEqualizerPreset]? = nil
     public var prefetchNextTrack: Bool? = nil
     public var cacheLimit: Int64 = 1_073_741_824
     public var lyricPresentation: LyricPresentation? = nil

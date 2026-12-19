@@ -11,11 +11,10 @@ import {
 } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import Animated, {
-	useAnimatedScrollHandler,
+	useReducedMotion,
 	useSharedValue,
 	useDerivedValue,
 } from 'react-native-reanimated'
-import { scheduleOnRN } from 'react-native-worklets'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import useLyricSync from '@/features/player/hooks/useLyricSync'
@@ -44,6 +43,7 @@ const Lyrics = memo(function Lyrics({
 	onPressBackground?: () => void
 }) {
 	const dimensions = useWindowDimensions()
+	const reduceMotion = useReducedMotion()
 	const windowHeight = dimensions.height
 	const colors = useTheme().colors
 	const presentation = normalizedLyricPresentation(
@@ -61,11 +61,11 @@ const Lyrics = memo(function Lyrics({
 			if (y !== undefined && scrollViewRef.current) {
 				scrollViewRef.current.scrollTo({
 					y: Math.max(0, y - windowHeight * 0.15),
-					animated,
+					animated: animated && !reduceMotion,
 				})
 			}
 		},
-		[windowHeight],
+		[windowHeight, reduceMotion],
 	)
 
 	const [offsetMenuVisible, setOffsetMenuVisible] = useState(false)
@@ -145,28 +145,28 @@ const Lyrics = memo(function Lyrics({
 		]
 	}, [lyrics])
 
+	const timedLyrics = useMemo(
+		() =>
+			(finalLyrics ?? []).filter(
+				(line) => !('isPaddingItem' in line && line.isPaddingItem),
+			),
+		[finalLyrics],
+	)
 	const {
 		currentLyricIndex,
-		onUserScrollEnd,
-		onUserScrollStart,
 		handleJumpToLyric,
+		browseLyrics,
+		followLyrics,
+		alignCurrentLyric,
+		isFollowing,
+		isInterlude,
 	} = useLyricSync(
-		((finalLyrics ?? []) as (LyricLine & { isPaddingItem?: boolean })[]).filter(
-			(l) => !l.isPaddingItem,
-		),
+		timedLyrics,
 		scrollToIndex,
 		-tempOffset,
 		currentIndex === 1,
+		track?.uniqueKey,
 	)
-
-	const scrollHandler = useAnimatedScrollHandler({
-		onBeginDrag: () => {
-			scheduleOnRN(onUserScrollStart)
-		},
-		onEndDrag: () => {
-			scheduleOnRN(onUserScrollEnd)
-		},
-	})
 
 	const handleChangeOffset = (delta: number) => {
 		setTempOffset((prev) => prev + delta)
@@ -265,8 +265,6 @@ const Lyrics = memo(function Lyrics({
 							paddingBottom: windowHeight * 0.5,
 						},
 					]}
-					scrollEventThrottle={16}
-					onScroll={scrollHandler}
 				>
 					<Text
 						variant='bodyMedium'
@@ -281,6 +279,7 @@ const Lyrics = memo(function Lyrics({
 		}
 		return (
 			<Animated.ScrollView
+				key={track.uniqueKey}
 				nestedScrollEnabled
 				ref={scrollViewRef}
 				contentContainerStyle={{
@@ -289,8 +288,8 @@ const Lyrics = memo(function Lyrics({
 					paddingTop: windowHeight * 0.04,
 				}}
 				showsVerticalScrollIndicator={false}
-				scrollEventThrottle={30}
-				onScroll={scrollHandler}
+				onScrollBeginDrag={browseLyrics}
+				onContentSizeChange={() => alignCurrentLyric(false)}
 			>
 				{(finalLyrics as (LyricLine & { isPaddingItem?: boolean })[]).map(
 					(item, index) => {
@@ -310,6 +309,9 @@ const Lyrics = memo(function Lyrics({
 								key={`${index}_${item.startTime}`}
 								onLayout={(e) => {
 									itemLayoutsRef.current[index] = e.nativeEvent.layout.y
+									if (index === Math.max(0, currentLyricIndex.get())) {
+										alignCurrentLyric(false)
+									}
 								}}
 							>
 								{enableOldSchoolStyleLyric ? (
@@ -399,6 +401,9 @@ const Lyrics = memo(function Lyrics({
 
 			{/* 播放器控件覆盖层 */}
 			<LyricsControlOverlay
+				showFollowButton={!isFollowing && timedLyrics.length > 0}
+				onFollowLyrics={followLyrics}
+				showInterlude={isInterlude && isFollowing}
 				offsetMenuVisible={offsetMenuVisible}
 				showTranslationToggle={!!lyrics?.tlyric && !!lyrics?.romalrc}
 				translationType={preferredLyricType}

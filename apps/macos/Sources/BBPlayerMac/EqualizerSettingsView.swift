@@ -3,7 +3,11 @@ import SwiftUI
 
 struct EqualizerSettingsView: View {
     @Bindable var model: AppModel
+    @State private var presetName = ""
+    @State private var pendingRemoval: CustomEqualizerPreset?
     private var current: AudioEqualizerSettings { model.player.preferences.equalizer ?? AudioEqualizerSettings() }
+    private var customPresets: [CustomEqualizerPreset] { model.player.preferences.equalizerPresets ?? [] }
+    private var draft: CustomEqualizerPreset? { CustomEqualizerPreset(name: presetName, settings: current) }
     var body: some View {
         Section("均衡器") {
             Toggle("启用十段均衡器", isOn: Binding(get: { current.enabled }, set: { value in
@@ -20,6 +24,29 @@ struct EqualizerSettingsView: View {
                         }
                     }
                 }
+                ForEach(customPresets) { preset in
+                    HStack {
+                        Button(preset.name) {
+                            var settings = current
+                            settings.gains = preset.gains
+                            model.player.preferences.equalizer = settings
+                            presetName = preset.name
+                        }
+                        Spacer()
+                        Button("删除预设", systemImage: "trash") { pendingRemoval = preset }
+                            .labelStyle(.iconOnly)
+                            .accessibilityLabel("删除预设 \(preset.name)")
+                    }.buttonStyle(.borderless)
+                }
+                TextField("自定义预设名称", text: $presetName)
+                Button(customPresets.contains(where: { $0.name == draft?.name }) ? "更新同名预设" : "保存当前增益") {
+                    guard let draft else { return }
+                    var saved = customPresets
+                    if let index = saved.firstIndex(where: { $0.name == draft.name }) { saved[index] = draft }
+                    else { saved.append(draft) }
+                    model.player.preferences.equalizerPresets = saved
+                    presetName = ""
+                }.disabled(draft == nil)
                 ForEach(Array(AudioEqualizerSettings.frequencies.enumerated()), id: \.offset) { index, frequency in
                     HStack {
                         Text("\(frequency) Hz").frame(width: 75, alignment: .leading)
@@ -30,6 +57,14 @@ struct EqualizerSettingsView: View {
                         Text(current.normalizedGains[index], format: .number.precision(.fractionLength(1))).monospacedDigit().frame(width: 45, alignment: .trailing)
                         Text("dB")
                     }
+                }
+            }
+            .confirmationDialog("删除均衡器预设？", isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ), presenting: pendingRemoval) { preset in
+                Button("删除 \(preset.name)", role: .destructive) {
+                    model.player.preferences.equalizerPresets = customPresets.filter { $0.id != preset.id }
                 }
             }
         }

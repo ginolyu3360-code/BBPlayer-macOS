@@ -4,6 +4,24 @@ import XCTest
 @testable import BBPlayerCore
 
 final class EqualizerTests: XCTestCase {
+    func testCustomPresetRoundTripsAndOldPreferencesStillDecode() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        var preferences = try decoder.decode(PlayerPreferences.self, from: encoder.encode(PlayerPreferences()))
+        XCTAssertNil(preferences.equalizerPresets)
+
+        var settings = AudioEqualizerSettings()
+        settings.gains = [16, -16, .nan, 4]
+        let preset = try XCTUnwrap(CustomEqualizerPreset(name: " 夜听 ", settings: settings))
+        XCTAssertNil(CustomEqualizerPreset(name: " ", settings: settings))
+        XCTAssertEqual(preset.name, "夜听")
+        XCTAssertEqual(preset.gains, [12, -12, 0, 4, 0, 0, 0, 0, 0, 0])
+        preferences.equalizerPresets = [preset]
+        let restored = try decoder.decode(PlayerPreferences.self, from: encoder.encode(preferences))
+        XCTAssertEqual(restored.equalizerPresets, [preset])
+        XCTAssertNil(restored.equalizer)
+    }
+
     private func render(rate: Int, frequency: Double, gains: [Double], enabled: Bool = true, channels: Int = 2) throws -> ([Float], [Float]) {
         let state = try XCTUnwrap(bb_eq_create())
         defer { bb_eq_destroy(state) }

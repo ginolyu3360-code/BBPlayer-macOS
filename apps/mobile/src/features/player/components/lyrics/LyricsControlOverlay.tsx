@@ -4,7 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient'
 import { memo } from 'react'
 import { Dimensions, StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
-import { Icon, useTheme } from 'react-native-paper'
+import { Button, Icon, Text, useTheme } from 'react-native-paper'
 
 import { MenuView } from '@/components/common/FunctionalMenu'
 import { MainPlaybackControls } from '@/features/player/components/controls/PlayerControlContent'
@@ -43,6 +43,9 @@ interface LyricsControlOverlayProps {
 	onToggleTranslation: () => void
 	onEditLyrics: () => void
 	onOpenOffsetMenu: () => void
+	showFollowButton: boolean
+	onFollowLyrics: () => void
+	showInterlude: boolean
 }
 
 export const LyricsControlOverlay = memo(function LyricsControlOverlay({
@@ -52,6 +55,9 @@ export const LyricsControlOverlay = memo(function LyricsControlOverlay({
 	onToggleTranslation,
 	onEditLyrics,
 	onOpenOffsetMenu,
+	showFollowButton,
+	onFollowLyrics,
+	showInterlude,
 }: LyricsControlOverlayProps) {
 	const { colors } = useTheme()
 	const isFluidBackground = useAppStore(
@@ -115,6 +121,18 @@ export const LyricsControlOverlay = memo(function LyricsControlOverlay({
 			<View style={styles.playerControls}>
 				{/* 功能按钮，位于 slider 上方右侧 */}
 				<View style={styles.actionMenuRow}>
+					{showFollowButton && (
+						<Button
+							compact
+							disabled={offsetMenuVisible}
+							onPress={onFollowLyrics}
+						>
+							回到当前歌词
+						</Button>
+					)}
+					{showInterlude && !offsetMenuVisible && (
+						<Text variant='labelMedium'>♪ 间奏</Text>
+					)}
 					<MenuView {...menuActions}>
 						<Touchable
 							androidRipple={{}}
@@ -165,6 +183,7 @@ const styles = StyleSheet.create({
 	},
 	actionMenuRow: {
 		flexDirection: 'row',
+		alignItems: 'center',
 		justifyContent: 'flex-end',
 		paddingHorizontal: 16,
 		marginBottom: 4,

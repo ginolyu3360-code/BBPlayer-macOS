@@ -23,3 +23,16 @@ public struct AudioEqualizerSettings: Codable, Equatable, Sendable {
         }
     }
 }
+
+public struct CustomEqualizerPreset: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let gains: [Double]
+
+    public init?(name: String, settings: AudioEqualizerSettings) {
+        let normalized = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        guard !normalized.isEmpty else { return nil }
+        self.name = normalized
+        self.gains = settings.normalizedGains
+    }
+}

@@ -22,6 +22,21 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(signed["w_rid"]?.count, 32)
         XCTAssertEqual(WBI.encode("测试 空格"), "%E6%B5%8B%E8%AF%95%20%E7%A9%BA%E6%A0%BC")
     }
+    func testLyricsInterludeUsesExplicitTimingAndAppliesOffset() {
+        let lyrics = LyricDocument(lines: [
+            LyricLine(start: 5, end: 7, text: "One"),
+            LyricLine(start: 12, end: 15, text: "Two"),
+            LyricLine(start: 16, end: 18, text: "Three")
+        ], offset: 1)
+        XCTAssertTrue(lyrics.isInInterlude(at: 0))
+        XCTAssertFalse(lyrics.isInInterlude(at: 5))
+        XCTAssertTrue(lyrics.isInInterlude(at: 6))
+        XCTAssertFalse(lyrics.isInInterlude(at: 11))
+        XCTAssertFalse(lyrics.isInInterlude(at: 14.5))
+        XCTAssertFalse(lyrics.isInInterlude(at: 19))
+        XCTAssertFalse(LyricDocument().isInInterlude(at: 0))
+    }
+
     func testLyricsWordsTranslationAndBinarySearch() {
         let document = LyricsParser.parse("[00:01.00]Hello[00:02.00]World[00:03.00]\n[00:04.00]Next", translation: "[00:01.00]你好世界")
         XCTAssertEqual(document.lines.count, 2)
