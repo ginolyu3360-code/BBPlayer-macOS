@@ -78,6 +78,12 @@ export default function ListeningRecordSection() {
 					/>
 				</Touchable>
 			</View>
+			<Button
+				icon='calendar-chart'
+				onPress={() => router.navigate('/history/annual')}
+			>
+				年度听歌报告
+			</Button>
 			<View style={styles.metrics}>
 				{[
 					{ icon: 'headphones', value: hours, unit: '小时', label: '累计听歌' },

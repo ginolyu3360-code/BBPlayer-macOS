@@ -181,6 +181,11 @@ export default function OverallHistoryPage() {
 			<Appbar.Header elevated>
 				<Appbar.BackAction onPress={() => router.back()} />
 				<Appbar.Content title='全部统计' />
+				<Appbar.Action
+					icon='calendar-chart'
+					accessibilityLabel='年度听歌报告'
+					onPress={() => router.navigate('/history/annual')}
+				/>
 			</Appbar.Header>
 			{(showSkeleton || (allTracks.length > 0 && !isTotalDurationError)) && (
 				<Surface
