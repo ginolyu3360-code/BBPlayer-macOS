@@ -11,9 +11,13 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
     public var metadata: OfflineAudioMetadata?
     public var canonicalID: String?
     public var remotePath: String?
+    public var requestedQuality: AudioQuality?
     public var error: String?
     public var fraction: Double { total > 0 ? Double(received) / Double(total) : 0 }
-    public init(track: Track) { self.track = track }
+    public init(track: Track, quality: AudioQuality? = nil) {
+        self.track = track
+        requestedQuality = quality
+    }
 }
 
 @MainActor @Observable public final class DownloadManager {
@@ -40,14 +44,14 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
         }
         persist()
     }
-    public func add(_ track: Track) {
-        add([track])
+    public func add(_ track: Track, quality: AudioQuality = .aac) {
+        add([track], quality: quality)
     }
-    public func add(_ tracks: [Track]) {
+    public func add(_ tracks: [Track], quality: AudioQuality = .aac) {
         var seen = Set(jobs.map(\.id))
         let additions = tracks.filter { seen.insert($0.id).inserted }
         guard !additions.isEmpty else { return }
-        jobs.append(contentsOf: additions.map { DownloadJob(track: $0) }); persist(); schedule()
+        jobs.append(contentsOf: additions.map { DownloadJob(track: $0, quality: quality) }); persist(); schedule()
     }
     public func pause(_ id: String) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
@@ -85,14 +89,16 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
                 do {
                     guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
                     jobs[index].status = .downloading
-                    let source = try await provider.resolve(job.track)
+                    let source = try await provider.resolve(job.track, quality: job.requestedQuality ?? .aac)
                     async let extraChapters = provider.chapters(for: source.track)
                     try Task.checkCancellation()
                     guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
                     let partial = file(id, ext: "part")
-                    if jobs[index].remotePath != source.url.path {
+                    if jobs[index].remotePath != source.url.path ||
+                        jobs[index].metadata?.streamInfo?.quality != source.streamInfo?.quality {
                         if FileManager.default.fileExists(atPath: partial.path) { try FileManager.default.removeItem(at: partial) }
                         jobs[index].received = 0
+                        jobs[index].total = 0
                     }
                     jobs[index].remotePath = source.url.path
                     jobs[index].canonicalID = source.track.id

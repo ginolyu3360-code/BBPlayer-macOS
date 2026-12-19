@@ -31,6 +31,7 @@ struct PlayerView: View {
     @State private var lyricSearch = ""
     @State private var manualText = ""
     @State private var showMatch = false
+    @State private var showPlaybackStatus = false
     @AppStorage("danmaku-enabled") private var danmakuEnabled = false
     @Environment(\.colorScheme) private var scheme
     var body: some View {
@@ -54,6 +55,15 @@ struct PlayerView: View {
                         Artwork(url: model.player.currentTrack?.coverURL, radius: 24).aspectRatio(1, contentMode: .fit).frame(maxWidth: 310).shadow(color: .black.opacity(0.12), radius: 20, y: 10)
                         VStack(spacing: 7) { Text(model.player.currentTrack?.title ?? "选择一首歌").font(.title3.bold()).lineLimit(2); Text(model.player.currentTrack?.artist ?? "BBPlayer").foregroundStyle(.secondary).lineLimit(1) }.multilineTextAlignment(.center)
                         if let info = model.player.streamInfo { Text(info.summary).font(.caption).foregroundStyle(.secondary).help("当前实际选用的音轨规格") }
+                        if model.player.currentTrack != nil {
+                            Button("播放状态", systemImage: "waveform") { showPlaybackStatus = true }
+                                .buttonStyle(.borderless)
+                                .popover(isPresented: $showPlaybackStatus) {
+                                    Form { AudioDiagnosticsDetails(model: model) }
+                                        .formStyle(.grouped)
+                                        .frame(width: 370, height: 310)
+                                }
+                        }
                         if model.player.preferences.spectrum {
                             Canvas { context, size in
                                 let bars = model.player.spectrum

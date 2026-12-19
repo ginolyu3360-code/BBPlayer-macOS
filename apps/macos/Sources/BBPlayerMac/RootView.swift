@@ -220,7 +220,7 @@ struct RootView: View {
                     Button("全选已加载") { selectedTracks = Set(model.tracks.map(\.id)) }
                     Menu("批量操作（\(selectedTracks.count)）") {
                         Button("加入播放队列") { model.player.enqueue(selection) }
-                        Button("下载离线音频") { model.downloads.add(selection) }
+                        Button("下载离线音频") { model.download(selection) }
                         Menu("添加到歌单") { ForEach(model.localPlaylists) { playlist in
                             Button(playlist.title) { model.add(selection, to: playlist) }
                         } }
@@ -291,7 +291,7 @@ struct TrackRow: View {
         Button("加入播放队列") { model.player.enqueue(track) }
         Menu("添加到歌单") { ForEach(model.localPlaylists) { playlist in Button(playlist.title) { model.add(track, to: playlist) } } }
         if track.source == "bilibili" {
-            Button("下载离线音频") { model.downloads.add(track) }
+            Button("下载离线音频") { model.download([track]) }
         if track.source == "bilibili" {
             Button(liked ? "取消喜欢" : "标记喜欢") {
                 do { try model.database.setLiked(!liked, track: track); liked.toggle() }

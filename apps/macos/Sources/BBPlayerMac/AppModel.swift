@@ -235,8 +235,11 @@ import Observation
         catch { message = error.localizedDescription }
     }
     func downloadCollection() {
-        do { downloads.add(try collectionTracks()) }
+        do { download(try collectionTracks()) }
         catch { message = error.localizedDescription }
+    }
+    func download(_ tracks: [Track]) {
+        downloads.add(tracks, quality: player.preferences.audioQuality ?? .aac)
     }
     func selectHistoryDate(_ date: Date?) { guard !isRestoringLibrary else { return }; historyDate = date; historyEvents = []; tracks = []; loadSection() }
     func createPlaylist(_ title: String) {

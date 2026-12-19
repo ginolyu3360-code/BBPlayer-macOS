@@ -152,6 +152,16 @@ export function SharedTrackActions({
 		currentTrack?.source === 'bilibili' && trackService.isLiked(currentTrack.id)
 	return (
 		<>
+			<List.Item
+				title='播放状态'
+				left={(props) => (
+					<List.Icon
+						{...props}
+						icon='waveform'
+					/>
+				)}
+				onPress={() => handleAction(() => router.push('/playback-status'))}
+			/>
 			{currentTrack?.source === 'bilibili' && (
 				<List.Item
 					title='添加到 bilibili 收藏夹'

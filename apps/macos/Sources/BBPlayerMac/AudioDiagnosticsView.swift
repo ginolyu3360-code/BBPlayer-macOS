@@ -5,15 +5,28 @@ import SwiftUI
 struct AudioDiagnosticsView: View {
     @Bindable var model: AppModel
     @State private var expanded = false
-    @State private var outputName: String?
 
     var body: some View {
         DisclosureGroup("音频诊断", isExpanded: $expanded) {
+            if expanded { AudioDiagnosticsDetails(model: model) }
+        }
+    }
+}
+
+struct AudioDiagnosticsDetails: View {
+    @Bindable var model: AppModel
+    @State private var outputName: String?
+
+    var body: some View {
+        Group {
             if model.player.currentTrack == nil {
                 Text("播放一首歌后，便可查看音轨信息。").foregroundStyle(.secondary)
             } else {
                 LabeledContent("播放状态", value: playbackStatus)
                 if let stream = model.player.streamInfo {
+                    if let quality = stream.quality {
+                        LabeledContent("实际音质", value: quality == .lossless ? "无损" : quality == .dolby ? "Dolby 音轨" : "常规 AAC")
+                    }
                     LabeledContent("选用音轨", value: stream.summary)
                     if let reason = stream.fallbackReason {
                         Text(reason).font(.caption).foregroundStyle(.secondary)
@@ -26,9 +39,7 @@ struct AudioDiagnosticsView: View {
             LabeledContent("系统默认输出", value: outputName ?? "系统未提供")
             Button("刷新输出设备") { outputName = Self.defaultOutputName() }
         }
-        .onChange(of: expanded) { _, showing in
-            if showing { outputName = Self.defaultOutputName() }
-        }
+        .task { outputName = Self.defaultOutputName() }
     }
 
     private var playbackStatus: String {
