@@ -27,6 +27,9 @@ internal class EqualizerAudioProcessor : BaseAudioProcessor() {
     override fun onReset() { status = 0 }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        // Media3 supplies its shared empty buffer while draining the pipeline.
+        // BaseAudioProcessor can return the same buffer for a zero-byte output.
+        if (!inputBuffer.hasRemaining()) return
         val output = replaceOutputBuffer(inputBuffer.remaining())
         dsp.update(GeneralStorage.equalizer())
         if (dsp.isBypassed) {
