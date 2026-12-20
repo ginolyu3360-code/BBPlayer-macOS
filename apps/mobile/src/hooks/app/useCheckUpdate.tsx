@@ -18,7 +18,9 @@ export default function useCheckUpdate() {
 			if (result.isErr()) return
 			const { update } = result.value
 			if (!update) return
-			if (skipped && skipped === update.version) return
+			const releaseID =
+				update.build == null ? update.version : `android-build:${update.build}`
+			if (skipped === releaseID) return
 			if (update.forced) {
 				open('UpdateApp', update, { dismissible: false })
 			} else {

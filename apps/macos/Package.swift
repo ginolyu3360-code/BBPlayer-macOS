@@ -10,13 +10,19 @@ let package = Package(
         .executable(name: "BBPlayerProbe", targets: ["BBPlayerProbe"])
     ],
     dependencies: [
-        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.11.1")
+        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.11.1"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
     ],
     targets: [
         .target(name: "AudioRealtime", publicHeadersPath: "include"),
         .target(name: "BBPlayerCore", dependencies: ["AudioRealtime", .product(name: "GRDB", package: "GRDB.swift")]),
         .executableTarget(name: "BBPlayerProbe", dependencies: ["BBPlayerCore"]),
-        .executableTarget(name: "BBPlayerMac", dependencies: ["BBPlayerCore"], resources: [.process("Resources")]),
+        .executableTarget(
+            name: "BBPlayerMac",
+            dependencies: ["BBPlayerCore", .product(name: "Sparkle", package: "Sparkle")],
+            resources: [.process("Resources")],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+        ),
         .testTarget(name: "BBPlayerCoreTests", dependencies: ["BBPlayerCore"]),
         .testTarget(name: "BBPlayerMacTests", dependencies: ["BBPlayerMac", "BBPlayerCore"])
     ],

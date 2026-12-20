@@ -12,13 +12,13 @@ import { Dialog, Text, useTheme } from 'react-native-paper'
 
 import Button from '@/components/common/Button'
 import { useModalStore } from '@/hooks/stores/useModalStore'
-import { isPersonalBuild } from '@/lib/config/personalBuild'
 import type { UpdateDownloads } from '@/lib/services/updateService'
 import { storage } from '@/utils/mmkv'
 import toast from '@/utils/toast'
 
 export interface UpdateModalProps {
 	version: string
+	build?: number
 	notes: string
 	listed_notes?: string[]
 	forced?: boolean
@@ -28,6 +28,7 @@ export interface UpdateModalProps {
 
 export default function UpdateAppModal({
 	version,
+	build,
 	notes,
 	listed_notes,
 	url,
@@ -40,7 +41,6 @@ export default function UpdateAppModal({
 	const [isUpdating, setIsUpdating] = useState(false)
 
 	const onUpdate = async () => {
-		if (isPersonalBuild) return
 		if (isUpdating) return
 		if (Platform.OS !== 'android') {
 			await openReleaseUrl()
@@ -87,7 +87,6 @@ export default function UpdateAppModal({
 	}
 
 	const openReleaseUrl = async () => {
-		if (isPersonalBuild) return
 		try {
 			if (url) await WebBrowser.openBrowserAsync(url)
 		} catch (e) {
@@ -110,7 +109,10 @@ export default function UpdateAppModal({
 	}
 
 	const onSkip = () => {
-		storage.set('skip_version', version)
+		storage.set(
+			'skip_version',
+			build == null ? version : `android-build:${build}`,
+		)
 		close()
 	}
 

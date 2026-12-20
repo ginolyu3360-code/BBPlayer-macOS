@@ -24,7 +24,9 @@ import SwiftUI
         let pinned = UserDefaults.standard.bool(forKey: pinKey)
         window.level = pinned ? .floating : .normal
         window.isFloatingPanel = pinned
-        window.contentViewController = NSHostingController(rootView: CompactPlayerView(model: model, pinned: pinned, setPinned: { [weak self] in self?.setPinned($0) }, setExpanded: { [weak self] in self?.resize(expanded: $0) }))
+        window.contentViewController = NSHostingController(rootView: CompactPlayerView(model: model, pinned: pinned,
+            setPinned: { [weak self] in self?.setPinned($0) }, setExpanded: { [weak self] in self?.resize(expanded: $0) })
+            .preferredColorScheme(model.appearanceScheme))
         panel = window
         window.center()
         if let stored = UserDefaults.standard.string(forKey: frameKey) {
@@ -77,13 +79,13 @@ private struct CompactPlayerView: View {
     let setPinned: (Bool) -> Void
     let setExpanded: (Bool) -> Void
     @State private var expanded = false
-    @State private var scrubbing = false
-    @State private var scrubPosition = 0.0
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let player = model.player
         VStack(alignment: .leading, spacing: 9) {
             HStack {
+                Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentTrack?.title ?? "播放队列为空").font(.headline).lineLimit(1)
                     Text(player.currentTrack?.artist ?? "从主窗口选择歌曲").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -93,19 +95,12 @@ private struct CompactPlayerView: View {
                     .accessibilityLabel(pinned ? "取消置顶" : "窗口置顶")
                 Button { model.reopenWindow?() } label: { Image(systemName: "macwindow") }.accessibilityLabel("打开主窗口")
             }
-            HStack(spacing: 7) {
-                Text(time(scrubbing ? scrubPosition : player.position)).monospacedDigit()
-                Slider(value: Binding(get: { min(max(0, scrubbing ? scrubPosition : player.position), max(1, player.duration)) }, set: { scrubPosition = $0 }), in: 0...max(1, player.duration), onEditingChanged: { editing in
-                    if editing { scrubPosition = player.position }
-                    else if scrubbing { player.seek(to: scrubPosition) }
-                    scrubbing = editing
-                }).accessibilityLabel("播放进度").disabled(player.duration <= 0)
-                Text(time(player.duration)).monospacedDigit()
-            }.font(.caption)
+            PlaybackTimeline(model: model)
             HStack {
                 Button { player.previous() } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("上一首")
                 Button { player.toggle() } label: { Image(systemName: player.isPlaybackRequested ? "pause.fill" : "play.fill") }
                     .accessibilityLabel(player.isPlaybackRequested ? "暂停" : "播放")
+                    .padding(5).foregroundStyle(.black).background(MD.accent, in: Circle())
                 Button { player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("下一首")
                 Spacer()
                 Image(systemName: "speaker.wave.2")
@@ -135,10 +130,7 @@ private struct CompactPlayerView: View {
             }
         }
         .padding(13).frame(width: 360, height: expanded ? 380 : 160, alignment: .topLeading)
+        .background(MD.surface(scheme))
         .disabled(model.isRestoringLibrary)
-    }
-    private func time(_ value: Double) -> String {
-        let seconds = value.isFinite ? Int(min(max(0, value), 360_000)) : 0
-        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

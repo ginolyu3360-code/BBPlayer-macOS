@@ -1,0 +1,59 @@
+diff --git a/android/src/main/java/expo/modules/observe/ObservabilityManager.kt b/android/src/main/java/expo/modules/observe/ObservabilityManager.kt
+index 3b825f76f2fb414b19906491bac4477ea03ca69d..b2892ad857aa15ffb689ea2d237a59af46ad0083 100644
+--- a/android/src/main/java/expo/modules/observe/ObservabilityManager.kt
++++ b/android/src/main/java/expo/modules/observe/ObservabilityManager.kt
+@@ -17,43 +17,33 @@ class ObservabilityManager(
+   constants: ConstantsInterface?,
+   val sessionManager: SessionManager
+ ) {
+-  private val baseManager: BaseObservabilityManager
+-
+-  // TODO: Can this information change during expo module lifecycle?
+-  init {
+-    val manifest = getManifest(constants)
+-    checkNotNull(manifest) {
+-      "Manifest is required to initialize ObservabilityManager."
+-    }
+-
+-    val projectId = manifest.projectId
+-    checkNotNull(projectId) {
+-      "Project ID is required to send observability metrics. Make sure you have configured it correctly in app.json."
+-    }
+-    val baseUrl = manifest.baseUrl ?: OBSERVE_DEFAULT_BASE_URL
+-
+-    baseManager = BaseObservabilityManager(
++  // Independent builds omit the EAS project ID. Keep the module usable by
++  // optional integrations without creating a dispatcher or scheduling uploads.
++  private val baseManager = getManifest(constants)?.let { manifest ->
++    val projectId = manifest.projectId ?: return@let null
++    BaseObservabilityManager(
+       context = context,
+       sessionManager = sessionManager,
+       projectId = projectId,
+-      baseUrl = baseUrl,
++      baseUrl = manifest.baseUrl ?: OBSERVE_DEFAULT_BASE_URL,
+       isDebugBuild = BuildConfig.DEBUG
+     )
+   }
+ 
+   suspend fun dispatchUnsentMetrics() {
+-    baseManager.dispatchUnsentMetrics()
++    baseManager?.dispatchUnsentMetrics()
+   }
+ 
+   suspend fun dispatchUnsentLogs() {
+-    baseManager.dispatchUnsentLogs()
++    baseManager?.dispatchUnsentLogs()
+   }
+ 
+   fun scheduleBackgroundDispatch() {
++    val manager = baseManager ?: return
+     ObservabilityBackgroundWorker.scheduleBackgroundDispatch(
+       context = context,
+-      projectId = baseManager.projectId,
+-      baseUrl = baseManager.baseUrl
++      projectId = manager.projectId,
++      baseUrl = manager.baseUrl
+     )
+   }
+ }

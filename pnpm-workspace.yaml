@@ -41,6 +41,7 @@ minimumReleaseAgeExclude:
   - expo-sharing@57.0.22
 patchedDependencies:
   '@ark/schema': patches/@ark__schema.patch
+  expo-observe@57.0.24: patches/expo-observe@57.0.24.patch
   expo-updates@57.0.23: patches/expo-updates@57.0.23.patch
   metro-runtime@0.84.5: patches/metro-runtime@0.84.5.patch
   metro@0.84.5: patches/metro@0.84.5.patch

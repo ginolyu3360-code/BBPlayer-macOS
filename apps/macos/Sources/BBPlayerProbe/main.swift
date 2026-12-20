@@ -54,22 +54,6 @@ import BBPlayerCore
                 }
                 let (title, songs) = try await music.fetchPlaylist(input: "3778678", source: "netease")
                 print("NetEase playlist: \(title), \(songs.count) songs")
-                let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                defer { try? FileManager.default.removeItem(at: root) }
-                let db = try LibraryDatabase(url: root.appendingPathComponent("db"))
-                let themes = try ThemeManager(root: root.appendingPathComponent("themes"), api: api, database: db)
-                let results = try await themes.search("初音未来")
-                print("Theme catalog: \(results.count) results")
-                if arguments.contains("--install-theme"), let item = results.first(where: { $0.kind == "suit" }) ?? results.first {
-                    try await themes.install(item)
-                    if let theme = themes.active {
-                        let output = URL(fileURLWithPath: "/tmp/bbplayer-validation/theme", isDirectory: true)
-                        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-                        for asset in theme.assets { let file = theme.root.appendingPathComponent(asset.filename), destination = output.appendingPathComponent(asset.filename); if !FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.copyItem(at: file, to: destination) } }
-                        print("Installed real theme: \(theme.name), \(theme.assets.count) assets, roles \(Set(theme.assets.map(\.role)).sorted())")
-                        try JSONEncoder().encode(theme).write(to: output.appendingPathComponent("source-manifest.json"))
-                    }
-                }
                 return
             }
             let input = arguments.dropFirst().first ?? "BV1Zu411x7mc"

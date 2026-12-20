@@ -7,8 +7,8 @@
 <key>CFBundleExecutable</key><string>BBPlayerMac</string>
 <key>CFBundleIdentifier</key><string>com.bbplayer.macos</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.0.2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -16,4 +16,8 @@
 <key>NSHumanReadableCopyright</key><string>BBPlayer contributors</string>
 <key>NSLocalNetworkUsageDescription</key><string>与已配对的个人设备同步歌单、喜欢和手动歌词，不上传到互联网。</string>
 <key>NSBonjourServices</key><array><string>_bbplayer-sync._tcp</string></array>
+<key>SUEnableAutomaticChecks</key><false/>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUEnableSystemProfiling</key><false/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
 </dict></plist>

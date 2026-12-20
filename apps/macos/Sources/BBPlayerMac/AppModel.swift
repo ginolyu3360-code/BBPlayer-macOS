@@ -2,6 +2,19 @@ import AppKit
 import BBPlayerCore
 import Foundation
 import Observation
+import SwiftUI
+
+struct BilibiliCredentialAccess {
+    var read: () throws -> String?
+    var save: (String) throws -> Void
+    var remove: () throws -> Void
+
+    static let silent = Self(
+        read: { try CredentialStore.read(allowInteraction: false) },
+        save: { try CredentialStore.write($0, allowInteraction: false) },
+        remove: { try CredentialStore.delete(allowInteraction: false) }
+    )
+}
 
 @MainActor @Observable final class AppModel {
     let database: LibraryDatabase
@@ -13,12 +26,23 @@ import Observation
     let cache: AudioCache
     var player: NativePlaybackEngine
     let downloads: DownloadManager
-    var themes: ThemeManager
     let music = ExternalMusicService()
-    var section: LibrarySection = .search
+    var section: LibrarySection = .home
     var query = ""
-    var searchLocal = false
+    private(set) var searchLocal = false
+    private(set) var submittedSearch = ""
+    private(set) var searchError: String?
+    var searchFocusRequest = 0
+
+    var appearanceScheme: ColorScheme? {
+        switch player.preferences.appearance {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+    }
     var playlistQuery = ""
+    private(set) var playlistSort: PlaylistSortOrder = .manual
     var historyDate: Date?
     var historyEvents: [ListeningEvent] = []
     var followedUploader: FollowingProfile?
@@ -27,7 +51,12 @@ import Observation
     var localPlaylists: [Playlist] = []
     var following: [FollowingProfile] = []
     var profile: BilibiliProfile?
-    var credentialsNeedUnlock = false
+    private(set) var loginForCurrentSessionOnly = false
+    @ObservationIgnored private var activeCookie = ""
+    @ObservationIgnored private var accountOperationInProgress = false
+    private let accountDefaults: UserDefaults
+    private let biliCredentials: BilibiliCredentialAccess
+    private static let suppressAccountRestore = "suppress-bilibili-account-restore"
     var openedPlaylist: Playlist?
     var deletedPlaylist: Playlist?
     var page = 1
@@ -38,14 +67,13 @@ import Observation
     var message: String?
     var lyricMessage: String?
     var showPlayer = false
-    var showQueue = false
+    var playbackPanel: PlaybackPanel?
     var showLogin = false
     var showImport = false
     var showNewPlaylist = false
     var summary: HistorySummary?
     var importJob: ImportJob?
     var importRunning = false
-    var themeResults: [ThemeCatalogItem] = []
     var lyricCandidates: [LyricCandidate] = []
     var lyricSource = "netease"
     var mainWindowVisible = true
@@ -58,8 +86,13 @@ import Observation
     @ObservationIgnored private var lyricChoiceTask: Task<Void, Never>?
     @ObservationIgnored private var libraryEpoch = UUID()
     @ObservationIgnored private var routeID = UUID()
+    @ObservationIgnored private let playlistSortDefaults: UserDefaults
 
-    init(dataRoot: URL? = nil, bilibiliClient: BilibiliClient? = nil) throws {
+    init(dataRoot: URL? = nil, bilibiliClient: BilibiliClient? = nil, playlistSortDefaults: UserDefaults = .standard, accountDefaults: UserDefaults = .standard,
+         biliCredentials: BilibiliCredentialAccess = .silent) throws {
+        self.biliCredentials = biliCredentials
+        self.accountDefaults = accountDefaults
+        self.playlistSortDefaults = playlistSortDefaults
         let root = try dataRoot ?? QAOptions.dataRoot ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("com.bbplayer.macos", isDirectory: true)
         database = try LibraryDatabase(url: root.appendingPathComponent("library.sqlite"))
         backups = LibraryBackup(library: database)
@@ -68,8 +101,6 @@ import Observation
         cache = try AudioCache(root: root.appendingPathComponent("stream-cache"))
         player = NativePlaybackEngine(provider: api, database: database, cache: cache)
         downloads = try DownloadManager(root: root.appendingPathComponent("downloads"), provider: api, database: database)
-        themes = try ThemeManager(root: root.appendingPathComponent("themes"), api: api, database: database)
-        if QAOptions.enabled, QAOptions.value("--qa-theme") != nil, let installed = themes.installed.first { themes.apply(installed) }
         localPlaylists = try database.playlists()
         deletedPlaylist = try database.deletedPlaylist()
         importJob = try database.state(ImportJob.self, key: "import-job")
@@ -82,16 +113,21 @@ import Observation
         do { let backups = backups; _ = try await Task.detached { try backups.automaticIfNeeded() }.value }
         catch { message = "自动备份未完成：" + error.localizedDescription }
         if UserDefaults.standard.bool(forKey: "lan-sync-enabled") { lan.enable(allowInteraction: false) }
-        await restoreLogin(allowInteraction: false)
+        await restoreLogin()
         updateVisibility()
     }
-    func restoreLogin(allowInteraction: Bool) async {
+    func restoreLogin() async {
+        guard !accountOperationInProgress, profile == nil,
+              !accountDefaults.bool(forKey: Self.suppressAccountRestore) else { return }
+        accountOperationInProgress = true
+        defer { accountOperationInProgress = false }
+        guard let cookie = try? biliCredentials.read() else { return }
+        await api.setCookie(cookie)
         do {
-            if let cookie = try CredentialStore.read(allowInteraction: allowInteraction) { await api.setCookie(cookie); profile = try await api.profile() }
-            credentialsNeedUnlock = false
+            profile = try await api.profile()
+            activeCookie = cookie
         } catch {
-            if CredentialStore.requiresUserInteraction(error) { credentialsNeedUnlock = true }
-            else { message = error.localizedDescription }
+            await api.setCookie("")
         }
     }
     /// The restore sheet prevents new UI edits while these existing writers drain.
@@ -146,10 +182,36 @@ import Observation
         section = destination; followedUploader = nil; openedPlaylist = nil; page = 1; tracks = []; playlists = []; following = []
         loadSection()
     }
+    func submitSearch() {
+        guard !isRestoringLibrary else { return }
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        submittedSearch = keyword
+        navigate(.search)
+    }
+
+    func selectSearchSource(local: Bool) {
+        guard !isRestoringLibrary, searchLocal != local else { return }
+        searchLocal = local
+        submittedSearch = local ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        navigate(.search)
+    }
+
+    func clearSearch() {
+        guard !isRestoringLibrary else { return }
+        query = ""
+        submittedSearch = ""
+        if section == .search { navigate(.search) }
+    }
+
     func loadSection(more: Bool = false) {
         guard !isRestoringLibrary else { return }
         routeTask?.cancel(); let token = UUID(); routeID = token; busy = true
+        searchError = nil
+        let sort = playlistSort
+        let sortedLocalPlaylist = openedPlaylist?.kind == "local" && sort != .manual
         if !more { page = 1 }
+        if sortedLocalPlaylist { tracks = []; hasMore = false }
         routeTask = Task { [weak self] in
             guard let self else { return }
             defer { if routeID == token { busy = false } }
@@ -158,11 +220,23 @@ import Observation
                 let destination = section, requestedPage = page
                 if let followedUploader { resultTracks = try await api.uploaderTracks(userID: followedUploader.id, page: requestedPage) }
                 else if let playlist = openedPlaylist {
-                    if playlist.kind == "local" { resultTracks = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery, limit: 100, offset: (requestedPage - 1) * 100) }
-                    else { resultTracks = try await api.remoteTracks(playlist, page: requestedPage) }
+                    if sortedLocalPlaylist {
+                        let database = database, query = playlistQuery
+                        resultTracks = try await Task.detached(priority: .userInitiated) {
+                            sort.ordered(try database.playlistTracks(playlistID: playlist.id, query: query))
+                        }.value
+                    } else if playlist.kind == "local" {
+                        resultTracks = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery, limit: 100, offset: (requestedPage - 1) * 100)
+                    } else { resultTracks = try await api.remoteTracks(playlist, page: requestedPage) }
                 } else {
                     switch destination {
-                    case .search: if !query.trimmingCharacters(in: .whitespaces).isEmpty { resultTracks = searchLocal ? try database.search(query, limit: 100, offset: (requestedPage - 1) * 100) : try await api.search(query, page: requestedPage) }
+                    case .home: resultTracks = try database.recentTracks(limit: 6)
+                    case .search:
+                        if !submittedSearch.isEmpty {
+                            resultTracks = searchLocal
+                                ? try database.search(submittedSearch, limit: 100, offset: (requestedPage - 1) * 100)
+                                : try await api.search(submittedSearch, page: requestedPage)
+                        }
                     case .playlists: resultPlaylists = try database.playlists()
                     case .favorites: guard let profile else { showLogin = true; return }; resultPlaylists = try await api.favoriteFolders(userID: profile.id)
                     case .collections: guard let profile else { showLogin = true; return }; resultPlaylists = try await api.collections(userID: profile.id, page: requestedPage)
@@ -176,27 +250,66 @@ import Observation
                         try Task.checkCancellation(); guard routeID == token else { return }
                         summary = result.0; resultTracks = date == nil ? result.1 : result.2.map(\.track)
                         historyEvents = more ? historyEvents + result.2 : result.2
-                    case .downloads, .settings, .themes, .localFiles: break
+                    case .downloads, .localFiles: break
                     }
                 }
                 try Task.checkCancellation(); guard routeID == token else { return }
-                if more { tracks += resultTracks; playlists += resultPlaylists; following += resultFollowing }
-                else { tracks = resultTracks; playlists = resultPlaylists; following = resultFollowing }
+                if more {
+                    var seen = Set(tracks.map(\.id))
+                    tracks += resultTracks.filter { seen.insert($0.id).inserted }
+                    playlists += resultPlaylists
+                    following += resultFollowing
+                }
+                else {
+                    var seen = Set<String>()
+                    tracks = resultTracks.filter { seen.insert($0.id).inserted }
+                    playlists = resultPlaylists
+                    following = resultFollowing
+                }
                 let threshold = followedUploader != nil ? 30 : section == .search && searchLocal ? 100 : openedPlaylist?.kind == "local" || [.history, .profile].contains(destination) ? 100 : destination == .following ? 50 : 20
-                hasMore = ![.multipart, .watchLater, .favorites, .playlists].contains(destination) && max(resultTracks.count, resultPlaylists.count, resultFollowing.count) >= threshold
-                if openedPlaylist?.kind == "local" { hasMore = resultTracks.count == 100 }
+                hasMore = ![.home, .multipart, .watchLater, .favorites, .playlists].contains(destination) && max(resultTracks.count, resultPlaylists.count, resultFollowing.count) >= threshold
+                if openedPlaylist?.kind == "local" { hasMore = !sortedLocalPlaylist && resultTracks.count == 100 }
                 localPlaylists = try database.playlists()
             } catch is CancellationError { }
-            catch { if routeID == token { message = error.localizedDescription } }
+            catch {
+                guard routeID == token else { return }
+                if section == .search {
+                    if more { page = max(1, page - 1) }
+                    searchError = error.localizedDescription
+                } else {
+                    message = error.localizedDescription
+                }
+            }
         }
     }
-    func open(_ playlist: Playlist) { guard !isRestoringLibrary else { return }; playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1; loadSection() }
+    func openLocalPlaylist(_ playlist: Playlist) {
+        guard !isRestoringLibrary else { return }
+        section = .playlists
+        followedUploader = nil
+        open(playlist)
+    }
+    func open(_ playlist: Playlist) {
+        guard !isRestoringLibrary else { return }
+        playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1
+        playlistSort = (playlist.kind == "local" ? playlistSortDefaults.string(forKey: "playlist-view-order." + playlist.id) : nil)
+            .flatMap(PlaylistSortOrder.init(rawValue:)) ?? .manual
+        loadSection()
+    }
+    func setPlaylistSort(_ sort: PlaylistSortOrder) {
+        guard !isRestoringLibrary, let playlist = openedPlaylist, playlist.kind == "local", playlistSort != sort else { return }
+        playlistSort = sort
+        let key = "playlist-view-order." + playlist.id
+        if sort == .manual { playlistSortDefaults.removeObject(forKey: key) }
+        else { playlistSortDefaults.set(sort.rawValue, forKey: key) }
+        tracks = []; hasMore = false
+        loadSection()
+    }
     func loadMore() { guard !isRestoringLibrary, hasMore, !busy else { return }; page += 1; loadSection(more: true) }
     func play(_ track: Track) {
         guard !isRestoringLibrary else { return }
         if let playlist = openedPlaylist, playlist.kind == "local" {
             do {
-                let all = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery)
+                let all = try collectionTracks()
                 guard let index = all.firstIndex(where: { $0.id == track.id }) else { return }
                 player.setQueue(all, index: index)
             } catch { message = error.localizedDescription }
@@ -207,7 +320,13 @@ import Observation
     }
     func collectionTracks() throws -> [Track] {
         guard !isRestoringLibrary else { throw APIError.unavailable("资料恢复正在进行，请稍候。") }
-        if let playlist = openedPlaylist, playlist.kind == "local" { return try database.playlistTracks(playlistID: playlist.id, query: playlistQuery) }
+        if let playlist = openedPlaylist, playlist.kind == "local" {
+            if playlistSort != .manual {
+                guard !busy else { throw APIError.unavailable("正在读取歌单，请稍候。") }
+                return tracks
+            }
+            return try database.playlistTracks(playlistID: playlist.id, query: playlistQuery)
+        }
         return tracks
     }
     func playCollection() {
@@ -247,6 +366,17 @@ import Observation
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         do { try database.savePlaylist(Playlist(title: title), tracks: []); localPlaylists = try database.playlists(); if section == .playlists { loadSection() } }
         catch { message = error.localizedDescription }
+    }
+    func renamePlaylist(_ playlist: Playlist, title: String) {
+        guard !isRestoringLibrary else { return }
+        do {
+            try database.renamePlaylist(playlist.id, title: title)
+            localPlaylists = try database.playlists()
+            if openedPlaylist?.id == playlist.id {
+                openedPlaylist = localPlaylists.first { $0.id == playlist.id }
+            }
+            loadSection()
+        } catch { message = error.localizedDescription }
     }
     func add(_ track: Track, to playlist: Playlist) {
         add([track], to: playlist)
@@ -301,18 +431,42 @@ import Observation
         followedUploader = person; openedPlaylist = nil; tracks = []; following = []; page = 1; loadSection()
     }
     func login(cookie: String) async throws {
-        let previous = try CredentialStore.read() ?? ""
+        guard !accountOperationInProgress else { throw APIError.unavailable("正在读取账号，请稍后再试。") }
+        accountOperationInProgress = true
+        defer { accountOperationInProgress = false }
         await api.setCookie(cookie)
+        let signedInProfile: BilibiliProfile
+        do { signedInProfile = try await api.profile() }
+        catch { await api.setCookie(activeCookie); throw error }
         do {
-            let profile = try await api.profile()
-            try CredentialStore.write(cookie)
-            self.profile = profile; showLogin = false; loadSection()
-            credentialsNeedUnlock = false
-        } catch { await api.setCookie(previous); throw error }
+            try biliCredentials.save(cookie)
+            accountDefaults.removeObject(forKey: Self.suppressAccountRestore)
+            loginForCurrentSessionOnly = false
+        } catch {
+            accountDefaults.set(true, forKey: Self.suppressAccountRestore)
+            loginForCurrentSessionOnly = true
+        }
+        activeCookie = cookie
+        profile = signedInProfile
+        showLogin = false
+        loadSection()
     }
     func logout() async {
-        do { try CredentialStore.delete(); pauseImport(); downloads.pauseAll(); player.pause(); player.stop(); await api.setCookie(""); profile = nil; credentialsNeedUnlock = false; tracks = []; playlists = [] }
-        catch { message = error.localizedDescription }
+        guard !accountOperationInProgress else { return }
+        accountOperationInProgress = true
+        defer { accountOperationInProgress = false }
+        accountDefaults.set(true, forKey: Self.suppressAccountRestore)
+        try? biliCredentials.remove()
+        pauseImport()
+        downloads.pauseAll()
+        player.pause()
+        player.stop()
+        await api.setCookie("")
+        activeCookie = ""
+        profile = nil
+        loginForCurrentSessionOnly = false
+        tracks = []
+        playlists = []
     }
     func loadLyrics(_ track: Track) {
         guard !isRestoringLibrary else { return }

@@ -6,6 +6,17 @@ import { fetch, prefetchOnAppStart } from 'react-native-nitro-fetch'
 
 import { isPersonalBuild } from '@/lib/config/personalBuild'
 
+const getPersonalRepository = (): string | undefined => {
+	const repository: unknown =
+		Constants.expoConfig?.extra?.personalUpdateRepository
+	if (
+		typeof repository !== 'string' ||
+		!/^[a-z\d-]+\/BBPlayer-macOS$/i.test(repository)
+	)
+		return
+	return repository
+}
+
 const UPDATE_PREFETCH_KEY = 'update-manifest'
 
 export interface ReleaseInfo {
@@ -14,6 +25,7 @@ export interface ReleaseInfo {
 	listed_notes?: string[]
 	url: string
 	downloads?: UpdateDownloads
+	build?: number
 	forced: boolean
 }
 
@@ -32,12 +44,18 @@ export interface UpdateManifest {
 
 export function registerUpdatePrefetch(): void {
 	const manifestUrl = getManifestUrl()
-	if (!manifestUrl) return
+	if (!manifestUrl || isPersonalBuild) return
 	void prefetchOnAppStart(manifestUrl, { prefetchKey: UPDATE_PREFETCH_KEY })
 }
 
 const getManifestUrl = (): string | undefined => {
-	if (isPersonalBuild) return undefined
+	if (isPersonalBuild) {
+		const repository = getPersonalRepository()
+		return (
+			repository &&
+			`https://github.com/${repository}/releases/latest/download/bbplayer-android-update.json`
+		)
+	}
 	const extra = Constants?.expoConfig?.extra as
 		| { updateManifestUrl?: string }
 		| undefined
@@ -76,14 +94,25 @@ export async function fetchLatestRelease(): Promise<
 		if (!manifestUrl) {
 			return err(new Error('未在 app.config 中配置更新渠道 updateManifestUrl'))
 		}
-		const res = await Sentry.startSpan(
-			{ name: 'http:fetch:update-manifest', op: 'http' },
-			() =>
-				fetch(manifestUrl, {
-					cache: 'no-store',
-					headers: { prefetchKey: UPDATE_PREFETCH_KEY },
-				}),
-		)
+		const res = isPersonalBuild
+			? await fetch(manifestUrl, { cache: 'no-store' })
+			: await Sentry.startSpan(
+					{ name: 'http:fetch:update-manifest', op: 'http' },
+					() =>
+						fetch(manifestUrl, {
+							cache: 'no-store',
+							headers: { prefetchKey: UPDATE_PREFETCH_KEY },
+						}),
+				)
+		if (isPersonalBuild && res.status === 404) {
+			return ok({
+				version: '0.0.0',
+				build: 0,
+				url: '',
+				notes: '',
+				forced: false,
+			})
+		}
 		if (!res.ok) {
 			return err(new Error(`拉取更新信息: ${res.status} ${res.statusText}`))
 		}
@@ -92,6 +121,30 @@ export async function fetchLatestRelease(): Promise<
 			return err(new Error('更新信息格式错误'))
 		}
 		const obj = json as Record<string, unknown>
+		if (isPersonalBuild) {
+			const repository = getPersonalRepository()
+			const { version, build, url, notes } = obj
+			if (
+				!repository ||
+				typeof version !== 'string' ||
+				!/^\d+\.\d+\.\d+$/.test(version) ||
+				typeof build !== 'number' ||
+				!Number.isSafeInteger(build) ||
+				build <= 0 ||
+				obj.applicationId !== 'com.bbplayer.personal' ||
+				typeof url !== 'string' ||
+				!isPersonalApkUrl(url, repository)
+			) {
+				return err(new Error('个人版更新信息格式有误'))
+			}
+			return ok({
+				version,
+				build,
+				url,
+				notes: typeof notes === 'string' ? notes : '',
+				forced: false,
+			})
+		}
 		const version = obj.version
 		const url = obj.url
 		if (typeof version !== 'string' || typeof url !== 'string') {
@@ -135,7 +188,17 @@ export async function checkForAppUpdate(): Promise<
 	const latest = await fetchLatestRelease()
 	if (latest.isErr()) return err(latest.error)
 	const info = latest.value
-	if (compareSemver(info.version, currentVersion) <= 0) {
+	const currentBuild = Number(Application.nativeBuildVersion)
+	if (
+		isPersonalBuild &&
+		(!Number.isSafeInteger(currentBuild) || currentBuild <= 0)
+	) {
+		return err(new Error('无法读取当前 Android 构建号'))
+	}
+	const isNewer = isPersonalBuild
+		? (info.build ?? 0) > currentBuild
+		: compareSemver(info.version, currentVersion) > 0
+	if (!isNewer) {
 		return ok({ update: null, currentVersion })
 	}
 	return ok({ update: info, currentVersion })
@@ -161,4 +224,26 @@ const parseStringRecord = (
 
 	if (entries.length === 0) return undefined
 	return Object.fromEntries(entries)
+}
+
+function isPersonalApkUrl(value: string, repository: string): boolean {
+	try {
+		const url = new URL(value)
+		const parts = url.pathname.split('/')
+		return (
+			url.origin === 'https://github.com' &&
+			!url.username &&
+			!url.password &&
+			!url.search &&
+			!url.hash &&
+			parts.length === 7 &&
+			parts.slice(1, 3).join('/').toLowerCase() === repository.toLowerCase() &&
+			parts[3] === 'releases' &&
+			parts[4] === 'download' &&
+			/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(parts[5] ?? '') &&
+			/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.apk$/.test(parts[6] ?? '')
+		)
+	} catch {
+		return false
+	}
 }
