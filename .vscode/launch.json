@@ -1,0 +1,45 @@
+{
+	"version": "0.2.0",
+	"configurations": [
+		{
+			"type": "swift",
+			"request": "launch",
+			"args": [],
+			"cwd": "${workspaceFolder}/apps/macos",
+			"name": "Debug BBPlayerMac (apps/macos)",
+			"target": "BBPlayerMac",
+			"configuration": "debug",
+			"preLaunchTask": "swift: Build Debug BBPlayerMac (apps/macos)"
+		},
+		{
+			"type": "swift",
+			"request": "launch",
+			"args": [],
+			"cwd": "${workspaceFolder}/apps/macos",
+			"name": "Release BBPlayerMac (apps/macos)",
+			"target": "BBPlayerMac",
+			"configuration": "release",
+			"preLaunchTask": "swift: Build Release BBPlayerMac (apps/macos)"
+		},
+		{
+			"type": "swift",
+			"request": "launch",
+			"args": [],
+			"cwd": "${workspaceFolder}/apps/macos",
+			"name": "Debug BBPlayerProbe (apps/macos)",
+			"target": "BBPlayerProbe",
+			"configuration": "debug",
+			"preLaunchTask": "swift: Build Debug BBPlayerProbe (apps/macos)"
+		},
+		{
+			"type": "swift",
+			"request": "launch",
+			"args": [],
+			"cwd": "${workspaceFolder}/apps/macos",
+			"name": "Release BBPlayerProbe (apps/macos)",
+			"target": "BBPlayerProbe",
+			"configuration": "release",
+			"preLaunchTask": "swift: Build Release BBPlayerProbe (apps/macos)"
+		}
+	]
+}
