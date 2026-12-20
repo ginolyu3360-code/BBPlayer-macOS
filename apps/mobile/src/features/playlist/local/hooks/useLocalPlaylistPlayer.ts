@@ -18,18 +18,23 @@ export function useLocalPlaylistPlayer(
 	playlistId: number,
 	isOffline?: boolean,
 	playableOfflineKeys?: Set<string>,
+	orderedTracks?: Track[],
 ) {
 	const [ignoreAlertReplacePlaylist, setIgnoreAlertReplacePlaylist] =
 		useMMKVBoolean('ignore_alert_replace_playlist', storage as MMKV)
 
 	const playAll = useCallback(
 		async (startFromId?: string) => {
-			const tracksResult = await playlistService.getPlaylistTracks(playlistId)
-			if (tracksResult.isErr()) {
-				toastAndLogError('获取播放列表内容失败', tracksResult.error, SCOPE)
-				return
+			let tracks = orderedTracks
+			if (!tracks) {
+				const tracksResult = await playlistService.getPlaylistTracks(playlistId)
+				if (tracksResult.isErr()) {
+					toastAndLogError('获取播放列表内容失败', tracksResult.error, SCOPE)
+					return
+				}
+				tracks = tracksResult.value
 			}
-			let tracks = tracksResult.value.filter((item) =>
+			tracks = tracks.filter((item) =>
 				item.source === 'bilibili' ? item.bilibiliMetadata.videoIsValid : true,
 			)
 
@@ -76,7 +81,7 @@ export function useLocalPlaylistPlayer(
 				}
 			}
 
-			if (!tracks || tracks.length === 0) {
+			if (tracks.length === 0) {
 				return
 			}
 
@@ -93,7 +98,7 @@ export function useLocalPlaylistPlayer(
 				toastAndLogError('播放全部失败', error, SCOPE)
 			}
 		},
-		[playlistId, isOffline],
+		[playlistId, isOffline, orderedTracks],
 	)
 
 	const handleTrackPress = useCallback(

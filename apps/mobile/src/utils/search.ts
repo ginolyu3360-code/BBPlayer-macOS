@@ -108,7 +108,8 @@ export async function matchSearchStrategies(
 		}
 
 		// 3) 如果 URL 上包含 BV/AV，直接提取
-		const bvidInUrl = BV_REGEX.exec(urlObj.href)?.[1]
+		// URL normalizes hostnames to lowercase. Leave bare IDs to the raw input parser.
+		const bvidInUrl = BV_REGEX.exec(pathname + urlObj.search + urlObj.hash)?.[1]
 		if (bvidInUrl) {
 			const bvid = 'BV' + bvidInUrl.slice(2)
 			logger.debug('parseUrlToStrategy: URL 中匹配到 BV', { bvid })

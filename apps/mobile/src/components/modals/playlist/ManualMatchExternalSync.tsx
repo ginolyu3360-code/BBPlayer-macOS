@@ -94,8 +94,28 @@ export default function ManualMatchExternalSync({
 	const [finalQuery, setFinalQuery] = useState(initialQuery)
 	const close = useModalStore((state) => state.close)
 
-	const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
-		useSearchResults(finalQuery)
+	const {
+		data,
+		isLoading,
+		isFetching,
+		error,
+		isFetchNextPageError,
+		refetch,
+		fetchNextPage,
+		hasNextPage,
+		isFetchingNextPage,
+	} = useSearchResults(finalQuery, true)
+
+	const submitSearch = (value: string) => {
+		const keyword = value.trim()
+		if (!keyword) return
+		setQuery(keyword)
+		if (keyword === finalQuery) {
+			void refetch()
+		} else {
+			setFinalQuery(keyword)
+		}
+	}
 
 	const allVideos = useMemo(() => {
 		if (!data?.pages) {
@@ -138,6 +158,14 @@ export default function ManualMatchExternalSync({
 				</View>
 			)
 		}
+		if (error && allVideos.length === 0) {
+			return (
+				<View style={styles.centerContainer}>
+					<Text style={styles.centerText}>搜索失败：{error.message}</Text>
+					<Button onPress={() => void refetch()}>重试</Button>
+				</View>
+			)
+		}
 		if (allVideos.length > 0) {
 			return (
 				<LegendList
@@ -147,13 +175,19 @@ export default function ManualMatchExternalSync({
 					extraData={extraData}
 					recycleItems
 					onEndReached={() => {
-						if (hasNextPage && !isFetchingNextPage) {
+						if (hasNextPage && !isFetching && !isFetchNextPageError) {
 							void fetchNextPage()
 						}
 					}}
 					onEndReachedThreshold={0.5}
 					ListFooterComponent={
-						isFetchingNextPage ? (
+						isFetchNextPageError ? (
+							<Button onPress={() => void fetchNextPage()}>
+								加载失败，重试
+							</Button>
+						) : error ? (
+							<Button onPress={() => void refetch()}>刷新失败，重试</Button>
+						) : isFetchingNextPage ? (
 							<View style={{ padding: 16 }}>
 								<ActivityIndicator />
 							</View>
@@ -164,7 +198,9 @@ export default function ManualMatchExternalSync({
 		}
 		return (
 			<View style={styles.centerContainer}>
-				<Text style={styles.centerText}>没有找到匹配的视频</Text>
+				<Text style={styles.centerText}>
+					没有找到匹配的视频，请尝试只搜歌名或减少关键词。
+				</Text>
 			</View>
 		)
 	}
@@ -177,13 +213,22 @@ export default function ManualMatchExternalSync({
 					value={query}
 					onChangeText={setQuery}
 					placeholder='输入关键词搜索'
-					onSubmitEditing={() => setFinalQuery(query)}
+					onSubmitEditing={() => submitSearch(query)}
+					onIconPress={() => submitSearch(query)}
+					loading={isFetching}
 				/>
 			</Dialog.Content>
 			<Dialog.ScrollArea style={styles.scrollArea}>
 				{renderContent()}
 			</Dialog.ScrollArea>
 			<Dialog.Actions>
+				<Button onPress={() => submitSearch(track.title)}>只搜歌名</Button>
+				<Button
+					onPress={() => submitSearch(query)}
+					disabled={!query.trim() || isFetching}
+				>
+					搜索
+				</Button>
 				<Button onPress={() => close('ManualMatchExternalSync')}>取消</Button>
 			</Dialog.Actions>
 		</>

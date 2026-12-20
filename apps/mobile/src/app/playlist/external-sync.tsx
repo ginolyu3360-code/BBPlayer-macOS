@@ -415,7 +415,7 @@ const ExternalPlaylistSyncPageInner = () => {
 		(track: GenericTrack, index: number) => {
 			openModal('ManualMatchExternalSync', {
 				track,
-				initialQuery: `${track.title} - ${track.artists.join(' ')}`,
+				initialQuery: `${track.title} ${track.artists.join(' ')}`,
 				onMatch: (result) => setResult(index, result),
 			})
 		},

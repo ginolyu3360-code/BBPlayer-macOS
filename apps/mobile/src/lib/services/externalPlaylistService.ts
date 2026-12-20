@@ -15,8 +15,8 @@ const logger = log.extend('Services.ExternalPlaylist')
 // 全局配置
 const MIN_DELAY = 1200 // 防封号延迟 (ms)
 const SEARCH_TIMEOUT = 15_000
-const BLACKLIST_ZONES = new Set([26, 29, 31, 201, 238]) // 黑名单分区 (音MAD, 现场, 翻唱, 科普, 运动)
-const PRIORITY_ZONES = new Set([193, 130, 267]) // 优先分区 (MV, 音乐综合, 电台)
+const BLACKLIST_ZONES = new Set(['26', '29', '31', '201', '238']) // 黑名单分区 (音MAD, 现场, 翻唱, 科普, 运动)
+const PRIORITY_ZONES = new Set(['193', '130', '267']) // 优先分区 (MV, 音乐综合, 电台)
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -241,32 +241,38 @@ export class ExternalPlaylistService {
 		)
 	}
 
-	// 经过测试，反而这种简单的方式准确率更高。。。相信大数据.jpg
 	private findBestMatchSimple(
 		results: BilibiliSearchVideo[],
 		targetSong: GenericTrack,
 	): BilibiliSearchVideo | null {
 		const targetDurationSec = targetSong.duration / 1000
+		const targetTitle = cleanString(targetSong.title)
+		let firstMatch: BilibiliSearchVideo | null = null
 
 		for (const video of results) {
-			// 1. 黑名单过滤
-			if (BLACKLIST_ZONES.has(video.typeid)) {
+			const zoneId = String(video.typeid)
+			if (BLACKLIST_ZONES.has(zoneId)) {
 				continue
 			}
 
-			// 2. 时长过滤 (差异 > 20s 排除)
 			const videoDurationSec = parseDurationString(video.duration)
 			const durationDiff = Math.abs(videoDurationSec - targetDurationSec)
-
-			if (durationDiff > 20) {
+			if (!Number.isFinite(durationDiff) || durationDiff > 20) {
 				continue
 			}
 
-			// 3. 直接返回第一个满足条件的
-			return video
+			firstMatch ??= video
+			// Preserve Bilibili's ranking unless a preferred result also matches the title.
+			if (
+				targetTitle &&
+				PRIORITY_ZONES.has(zoneId) &&
+				cleanString(video.title).includes(targetTitle)
+			) {
+				return video
+			}
 		}
 
-		return null
+		return firstMatch
 	}
 
 	private findBestMatch(
@@ -292,8 +298,9 @@ export class ExternalPlaylistService {
 		video: BilibiliSearchVideo,
 		targetSong: GenericTrack,
 	): number {
+		const zoneId = String(video.typeid)
 		// 1. 黑名单过滤
-		if (BLACKLIST_ZONES.has(video.typeid)) {
+		if (BLACKLIST_ZONES.has(zoneId)) {
 			return -1
 		}
 
@@ -323,7 +330,7 @@ export class ExternalPlaylistService {
 
 		// 额外加分项
 		// 如果是优先分区 (官方/音乐区)，给予 10% 加成
-		if (PRIORITY_ZONES.has(video.typeid)) {
+		if (PRIORITY_ZONES.has(zoneId)) {
 			totalScore *= 1.1
 		}
 

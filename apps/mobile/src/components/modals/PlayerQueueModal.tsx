@@ -32,6 +32,7 @@ import { useShuffleMode } from '@/hooks/queries/orpheus'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { usePlayerQueueStore } from '@/hooks/stores/usePlayerQueueStore'
+import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import { clearPlaybackQueue } from '@/lib/player/playbackSession'
@@ -58,6 +59,12 @@ const ROW_HEIGHT = 64
 const EDGE_ZONE = 64
 const SCROLL_STEP = 8
 
+function queueIndexForTrack(trackId: string) {
+	return usePlayerQueueStore
+		.getState()
+		.tracks.findIndex((track) => track.id === trackId)
+}
+
 const TrackItem = memo(
 	({
 		track,
@@ -70,8 +77,8 @@ const TrackItem = memo(
 		index,
 	}: {
 		track: OrpheusTrack
-		onSwitchTrack: (index: number) => void
-		onRemoveTrack: (index: number) => void
+		onSwitchTrack: (trackId: string) => void
+		onRemoveTrack: (trackId: string) => void
 		onDragStart: (index: number, translationY: number, touchY: number) => void
 		onDragUpdate: (translationY: number) => void
 		onDragEnd: () => void
@@ -103,7 +110,7 @@ const TrackItem = memo(
 					<Touchable
 						style={{ flex: 1 }}
 						androidRipple={{}}
-						onPress={() => onSwitchTrack(index)}
+						onPress={() => onSwitchTrack(track.id)}
 					>
 						<View
 							style={{
@@ -140,9 +147,7 @@ const TrackItem = memo(
 							<IconButton
 								icon='close-circle-outline'
 								size={24}
-								onPress={() => {
-									onRemoveTrack(index)
-								}}
+								onPress={() => onRemoveTrack(track.id)}
 							/>
 						</View>
 					</Touchable>
@@ -244,19 +249,22 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 		return queue.findIndex((t) => t.id === currentTrackId)
 	}, [currentTrackId, queue])
 
-	const switchTrackHandler = useCallback(
-		async (index: number) => {
-			if (index === -1) return
-			const target = queue[index]
-			if (!target) return
-			if (target.id === currentTrackId) return
-			await Orpheus.skipTo(index)
-		},
-		[queue, currentTrackId],
-	)
+	// Recycled rows can outlive the queue state they were rendered with.
+	const switchTrackHandler = useCallback((trackId: string) => {
+		if (trackId === usePlayerStore.getState().orpheusTrack?.id) return
+		const index = queueIndexForTrack(trackId)
+		if (index < 0) return
+		void Orpheus.skipTo(index).catch((error: unknown) =>
+			toastAndLogError('切换曲目失败', error, 'Player.Queue'),
+		)
+	}, [])
 
-	const removeTrackHandler = useCallback(async (index: number) => {
-		await Orpheus.removeTrack(index)
+	const removeTrackHandler = useCallback((trackId: string) => {
+		const index = queueIndexForTrack(trackId)
+		if (index < 0) return
+		void Orpheus.removeTrack(index).catch((error: unknown) =>
+			toastAndLogError('移除曲目失败', error, 'Player.Queue'),
+		)
 	}, [])
 
 	const updateDropTarget = useCallback(
@@ -369,6 +377,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 	}, [])
 
 	const keyExtractor = useCallback((item: OrpheusTrack) => item.id, [])
+	const draggedFrom = drag?.from
 
 	const renderItem = useCallback(
 		({ item, index }: { item: OrpheusTrack; index: number }) => (
@@ -380,7 +389,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 				onDragStart={startDrag}
 				onDragUpdate={updateDrag}
 				onDragEnd={endDrag}
-				isDragging={drag?.from === index}
+				isDragging={draggedFrom === index}
 			/>
 		),
 		[
@@ -389,7 +398,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 			startDrag,
 			updateDrag,
 			endDrag,
-			drag,
+			draggedFrom,
 		],
 	)
 
@@ -502,6 +511,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 							renderItem={renderItem}
 							keyExtractor={keyExtractor}
 							recycleItems
+							extraData={draggedFrom ?? -1}
 							showsVerticalScrollIndicator={false}
 							nestedScrollEnabled
 							scrollEnabled={drag === null}

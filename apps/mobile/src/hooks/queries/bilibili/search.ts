@@ -17,15 +17,16 @@ export const searchQueryKeys = {
 } as const
 
 // 搜索结果查询
-export const useSearchResults = (query: string) => {
+export const useSearchResults = (query: string, skipCookie = false) => {
 	const enabled = query.trim().length > 0
 	return useInfiniteQuery({
-		queryKey: searchQueryKeys.results(query),
+		queryKey: [...searchQueryKeys.results(query), { skipCookie }],
 		queryFn: ({ pageParam, signal }) =>
 			returnOrThrowAsync(
 				bilibiliApi.searchVideos({
 					keyword: query,
 					page: pageParam,
+					skipCookie,
 					signal,
 				}),
 			),
@@ -33,10 +34,7 @@ export const useSearchResults = (query: string) => {
 		staleTime: 5 * 60 * 1000,
 		initialPageParam: 1,
 		getNextPageParam: (lastPage, allPages) => {
-			if (lastPage.numPages === 0) {
-				return undefined
-			}
-			if (lastPage.numPages === allPages.length) {
+			if (allPages.length >= lastPage.numPages) {
 				return undefined
 			}
 			return allPages.length + 1

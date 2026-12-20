@@ -10,6 +10,8 @@ Local audio references user-selected originals; editing title/artist changes the
 
 History snapshots retain the metadata available at the event. Older migration snapshots are explicitly distinguished from new playback snapshots. A missing CID remains unknown; it is not inferred from a title or presented as observed evidence. Known CIDs are retained in playback requests without changing a default-video source key.
 
+In a local playlist, use the display order menu to sort by title, artist, or duration. Each device remembers its choice for each playlist. Playback follows the selected order, and changing it leaves the manual order and LAN synchronization data intact. On Android, choose manual order before dragging songs. On macOS, playing filtered results keeps the current filter and display order.
+
 ## Backup and restore
 
 Use the backup page in either application. macOS and Android archives use different native schemas and cannot be restored into each other; paired LAN synchronization is the cross-platform transfer path. Automatic backups run at the first launch of a local day when portable library content changes, retaining ten automatic archives. Manual exports are not pruned. Protective backups precede destructive migrations, source replacement and relinking; full restore keeps its latest pre-restore protection.

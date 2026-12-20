@@ -843,6 +843,7 @@ export class PlaylistService {
 		  } & {
 				validTrackCount: number
 				totalDuration: number
+				playlistIdentity?: string | null
 		  })
 		| undefined,
 		DatabaseError
@@ -868,6 +869,11 @@ export class PlaylistService {
 								author: true,
 							},
 							extras: {
+								playlistIdentity: sql<string | null>`(
+            SELECT id
+            FROM ${schema.playlistIdentities}
+            WHERE playlist_id = ${playlistId}
+          )`.as('playlist_identity'),
 								validTrackCount: sql<number>`(
             SELECT COUNT(pt.track_id)
             FROM ${schema.playlistTracks} AS pt

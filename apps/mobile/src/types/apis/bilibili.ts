@@ -134,7 +134,7 @@ interface BilibiliSearchVideo {
 	duration: string // MM:SS（MM 可以超过 60min）
 	senddate: number
 	mid: number
-	typeid: number
+	typeid: string | number
 }
 
 /**

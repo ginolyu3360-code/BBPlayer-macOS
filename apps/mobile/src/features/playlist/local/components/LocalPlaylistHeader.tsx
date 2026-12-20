@@ -30,6 +30,7 @@ interface PlaylistHeaderProps {
 	playlist: Playlist & { validTrackCount: number }
 	totalDuration?: number
 	onClickPlayAll: () => void
+	playAllDisabled?: boolean
 	onClickSync: () => void
 	onClickCopyToLocalPlaylist: () => void
 	/** 当作者为 bilibili 时触发。可选，未提供时仅视觉提示不响应 */
@@ -92,6 +93,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	playlist,
 	totalDuration,
 	onClickPlayAll,
+	playAllDisabled,
 	onClickSync,
 	onClickCopyToLocalPlaylist,
 	onPressAuthor,
@@ -356,6 +358,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 						mode='contained'
 						icon='play'
 						onPress={() => onClickPlayAll()}
+						disabled={playAllDisabled}
 						testID='playlist-play-all'
 						buttonColor={primaryButtonColor}
 						textColor={primaryButtonTextColor}
