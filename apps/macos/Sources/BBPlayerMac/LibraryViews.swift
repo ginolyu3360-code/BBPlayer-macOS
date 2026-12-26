@@ -27,8 +27,9 @@ struct QueueView: View {
                             Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
                             Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
                             Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
-                        } label: { Image(systemName: "ellipsis") }
-                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("队列操作")
+                        } label: { RowMenuIcon() }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("队列操作").help("队列操作")
                     }.padding(.vertical, 4)
                 }.onMove { offsets, destination in
                     player.moveQueue(fromOffsets: offsets, toOffset: destination)
@@ -406,6 +407,16 @@ private struct TrackReplacement: Identifiable {
     let id: UUID
     let track: Track
 }
+private struct RowMenuIcon: View {
+    var body: some View {
+        Image(systemName: "ellipsis.circle")
+            .font(.system(size: 17))
+            .foregroundStyle(.secondary)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+    }
+}
+
 struct TrackRow: View {
     @Bindable var model: AppModel
     let track: Track
@@ -421,8 +432,9 @@ struct TrackRow: View {
             VStack(alignment: .leading, spacing: 5) { Text(track.title).font(.system(size: 13, weight: .medium)).lineLimit(1); Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             Spacer(minLength: 10)
             Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Button { model.player.enqueue(track, next: true) } label: { Image(systemName: "text.line.first.and.arrowtriangle.forward") }.buttonStyle(.plain).help("下一首播放").opacity(hovered ? 1 : 0)
-            Menu { actions } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).frame(width: 24)
+            Menu { actions } label: { RowMenuIcon() }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("更多操作").help("更多操作")
         }.padding(.horizontal, 10).padding(.vertical, 8)
             .background(hovered ? MD.surface(scheme) : .clear, in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle()).onTapGesture(count: 2) { model.play(track) }.onHover { hovered = $0 }.contextMenu { actions }
