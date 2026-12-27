@@ -21,6 +21,28 @@ private actor DownloadProvider: MediaSourceProvider {
     }
 }
 final class DownloadTests: XCTestCase {
+    @MainActor func testDisplayOrderPreservesQueueOrderWithinEachStatus() {
+        let statuses: [DownloadStatus] = [.completed, .queued, .failed, .paused, .downloading, .failed, .downloading, .queued]
+        let jobs = statuses.enumerated().map { index, status in
+            var job = DownloadJob(track: Track(bvid: "fixture-\(index)", title: String(index)))
+            job.status = status
+            return job
+        }
+        XCTAssertEqual(DownloadManager.displayOrder(jobs).map { $0.track.title }, ["4", "6", "2", "5", "3", "1", "7", "0"])
+        XCTAssertEqual(jobs.map(\.status), statuses)
+    }
+
+    func testRateAveragesNewBytesAndDropsToZeroWhenStalled() {
+        var meter = TransferRate(start: 0)
+        XCTAssertNil(meter.bytesPerSecond(at: 0))
+        meter.record(1000, at: 1)
+        meter.record(2000, at: 2)
+        XCTAssertEqual(meter.bytesPerSecond(at: 2), 1500)
+        XCTAssertEqual(meter.bytesPerSecond(at: 5), 0)
+        meter.record(300, at: 6)
+        XCTAssertEqual(meter.bytesPerSecond(at: 6), 75)
+    }
+
     @MainActor func testDownloadPauseResumeOfflineMetadataAndDeletion() async throws {
         let server = Process(), pipe = Pipe()
         server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -54,7 +76,9 @@ server.serve_forever()
         let track = Track(bvid: "download", title: "Fixture", duration: 10)
         manager.add(track, quality: .lossless)
         for _ in 0..<100 { try await Task.sleep(for: .milliseconds(25)); if manager.jobs.first?.received ?? 0 > 0 { break } }
+        XCTAssertGreaterThan(manager.bytesPerSecond(for: track.id) ?? 0, 0)
         manager.pause(track.id)
+        XCTAssertNil(manager.bytesPerSecond(for: track.id))
         let saved = manager.jobs.first?.received ?? 0
         XCTAssertGreaterThan(saved, 0)
         XCTAssertLessThan(saved, 1_048_576)

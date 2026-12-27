@@ -20,7 +20,40 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
     }
 }
 
+// A short moving average of newly written bytes, independent of the resumed file size.
+struct TransferRate {
+    private var samples: [(time: TimeInterval, bytes: Int64)]
+    init(start: TimeInterval) { samples = [(start, 0)] }
+
+    mutating func record(_ bytes: Int64, at time: TimeInterval) {
+        let previous = samples.last!
+        if samples.count > 1 && time - previous.time < 0.2 {
+            samples[samples.count - 1].bytes += bytes
+        } else {
+            samples.append((time, previous.bytes + bytes))
+        }
+        while samples.count > 2 && samples[1].time <= time - 3 { samples.removeFirst() }
+    }
+
+    func bytesPerSecond(at time: TimeInterval) -> Int64? {
+        guard samples.count > 1, let first = samples.first, let last = samples.last else { return nil }
+        guard time - last.time < 3 else { return 0 }
+        return Int64(Double(last.bytes - first.bytes) / max(0.05, time - first.time))
+    }
+}
+
 @MainActor @Observable public final class DownloadManager {
+    private var rates: [String: TransferRate] = [:]
+
+    public func bytesPerSecond(for id: String) -> Int64? {
+        rates[id]?.bytesPerSecond(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    public static func displayOrder(_ jobs: [DownloadJob]) -> [DownloadJob] {
+        let groups = Dictionary(grouping: jobs, by: \.status)
+        return [DownloadStatus.downloading, .failed, .paused, .queued, .completed].flatMap { groups[$0] ?? [] }
+    }
+
     public private(set) var jobs: [DownloadJob] = []
     public private(set) var errorMessage: String?
     @ObservationIgnored private let root: URL
@@ -55,13 +88,14 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
     }
     public func pause(_ id: String) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[index].status = .paused; tasks[id]?.cancel(); persist()
+        jobs[index].status = .paused; rates[id] = nil; tasks[id]?.cancel(); persist()
     }
     public func resume(_ id: String) {
         guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status != .completed, tasks[id] == nil else { return }
         jobs[index].status = .queued; jobs[index].error = nil; persist(); schedule()
     }
     public func remove(_ id: String) {
+        rates[id] = nil
         tasks[id]?.cancel()
         guard let job = jobs.first(where: { $0.id == id }) else { return }
         do {
@@ -85,7 +119,7 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
             let id = job.id
             tasks[id] = Task { [weak self] in
                 guard let self else { return }
-                defer { tasks.removeValue(forKey: id); schedule() }
+                defer { rates[id] = nil; tasks.removeValue(forKey: id); schedule() }
                 do {
                     guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
                     jobs[index].status = .downloading
@@ -107,6 +141,8 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
                     let handle = try FileHandle(forWritingTo: partial)
                     defer { try? handle.close() }
                     var received = Int64(try handle.seekToEnd())
+                    jobs[index].received = received
+                    rates[id] = TransferRate(start: ProcessInfo.processInfo.systemUptime)
                     while true {
                         try Task.checkCancellation()
                         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
@@ -116,6 +152,7 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
                         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
                         try handle.write(contentsOf: chunk.data)
                         try handle.synchronize()
+                        rates[id]?.record(Int64(chunk.data.count), at: ProcessInfo.processInfo.systemUptime)
                         received += Int64(chunk.data.count)
                         jobs[index].received = received; jobs[index].total = chunk.total; persist()
                         if received >= chunk.total { break }

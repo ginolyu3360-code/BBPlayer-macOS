@@ -39,6 +39,36 @@ struct QueueView: View {
     }
 }
 
+private extension DownloadJob {
+    var sizeDescription: String {
+        let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        if status == .completed { return size }
+        return ByteCountFormatter.string(fromByteCount: received, countStyle: .file) + " / " + size
+    }
+}
+
+struct DownloadProgressDetails: View {
+    let job: DownloadJob
+    let speed: Int64?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(job.total > 0 ? "正在下载  \(Int(min(job.fraction, 1) * 100))%" : "正在连接…")
+                Spacer()
+                if let speed {
+                    Text(speed == 0 ? "0 KB/s" : ByteCountFormatter.string(fromByteCount: speed, countStyle: .file) + "/s")
+                        .foregroundStyle(.tint)
+                }
+            }.font(.caption.monospacedDigit())
+            if job.total > 0 {
+                ProgressView(value: min(job.fraction, 1)).accessibilityLabel("下载进度")
+                Text(job.sizeDescription).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct DownloadsView: View {
     @Bindable var model: AppModel
     var body: some View {
@@ -46,14 +76,24 @@ struct DownloadsView: View {
         else {
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    ForEach(model.downloads.jobs) { job in
+                    ForEach(DownloadManager.displayOrder(model.downloads.jobs)) { job in
                         HStack(spacing: 15) {
                             Artwork(url: job.track.coverURL).frame(width: 56, height: 56)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(job.track.title).font(.headline).lineLimit(1)
-                                if job.status == .downloading { ProgressView(value: job.fraction) }
-                                Text(job.error ?? label(job.status)).font(.caption).foregroundStyle(job.error == nil ? Color.secondary : .red)
-                                if job.total > 0 { Text("\(ByteCountFormatter.string(fromByteCount: job.received, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: job.total, countStyle: .file))").font(.caption2).foregroundStyle(.secondary) }
+                                if job.status == .downloading {
+                                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                        DownloadProgressDetails(job: job, speed: model.downloads.bytesPerSecond(for: job.id))
+                                    }
+                                } else {
+                                    Text(label(job.status))
+                                        .font(.caption).foregroundStyle(job.status == .failed ? Color.red : .secondary)
+                                    if let error = job.error, job.status == .failed {
+                                        Text(error).lineLimit(2).help(error).font(.caption2).foregroundStyle(.secondary)
+                                    } else if job.total > 0 {
+                                        Text(job.sizeDescription).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                             Spacer()
                             if job.status == .completed { Button("播放") { model.play(job.track) } }

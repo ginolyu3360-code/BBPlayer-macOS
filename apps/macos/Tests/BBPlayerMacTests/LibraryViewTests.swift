@@ -5,6 +5,18 @@ import BBPlayerCore
 @testable import BBPlayerMac
 
 final class LibraryViewTests: XCTestCase {
+    @MainActor func testDownloadProgressInNarrowRow() throws {
+        _ = NSApplication.shared
+        var job = DownloadJob(track: Track(bvid: "active", title: "Long download"))
+        job.status = .downloading
+        job.received = 42_000_000
+        job.total = 100_000_000
+        let details = DownloadProgressDetails(job: job, speed: 2_300_000)
+        let host = NSHostingView(rootView: details)
+        XCTAssertLessThanOrEqual(host.fittingSize.width, 220)
+        try renderView(details.padding(10), name: "download-rate", size: CGSize(width: 240, height: 80))
+    }
+
     @MainActor func testPlaylistSortAppliesToAllPagesAndPlaybackWithoutChangingStoredOrder() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
