@@ -172,20 +172,43 @@ public actor BilibiliClient: MediaSourceProvider {
     }
     public func favoriteFolders(userID: Int64) async throws -> [Playlist] {
         let body = try await request("/x/v3/fav/folder/created/list-all", parameters: ["up_mid": String(userID)])
-        return body.array("list").map { Playlist(id: "favorite:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "favorite", remoteID: String($0.int64("id")), ownerID: userID) }
+        return body.array("list").map { Playlist(id: "favorite:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "favorite", remoteID: String($0.int64("id")), ownerID: userID, summary: $0.string("intro")) }
     }
     public func collections(userID: Int64, page: Int = 1) async throws -> [Playlist] {
         let body = try await request("/x/v3/fav/folder/collected/list", parameters: ["up_mid": String(userID), "pn": String(page), "ps": "20", "platform": "web"])
-        return body.array("list").map { Playlist(id: "collection:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "collection", remoteID: String($0.int64("id")), ownerID: userID) }
+        return body.array("list").map { Playlist(id: "collection:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "collection", remoteID: String($0.int64("id")), ownerID: userID, summary: $0.string("intro")) }
     }
     public func remoteTracks(_ playlist: Playlist, page: Int = 1) async throws -> [Track] {
-        guard let id = playlist.remoteID else { return [] }
+        try await remoteTrackPage(playlist, page: page).tracks
+    }
+    private func remoteTrackPage(_ playlist: Playlist, page: Int) async throws -> (tracks: [Track], hasMore: Bool, summary: String?) {
+        guard let id = playlist.remoteID else { return ([], false, nil) }
         if playlist.kind == "collection" {
             let body = try await request("/x/space/fav/season/list", parameters: ["season_id": id, "pn": String(page), "ps": "30"])
-            return body.array("medias").map(Self.track)
+            let tracks = body.array("medias").map(Self.track)
+            return (tracks, tracks.count == 30, nil)
         }
         let body = try await request("/x/v3/fav/resource/list", parameters: ["media_id": id, "pn": String(page), "ps": "30", "platform": "web"])
-        return body.array("medias").map(Self.track)
+        let tracks = body.array("medias").map(Self.track)
+        return (tracks, (body["has_more"] as? NSNumber)?.boolValue ?? (tracks.count == 30), body.object("info")["intro"] as? String)
+    }
+    public func allFavoriteTracks(_ playlist: Playlist) async throws -> [Track] {
+        try await favoriteContents(playlist).tracks
+    }
+    public func favoriteContents(_ playlist: Playlist) async throws -> (tracks: [Track], summary: String?) {
+        var summary = playlist.summary
+        var tracks: [Track] = [], seen = Set<String>()
+        var page = 1
+        while true {
+            try Task.checkCancellation()
+            let result = try await remoteTrackPage(playlist, page: page)
+            if page == 1, let intro = result.summary { summary = intro }
+            let added = result.tracks.filter { seen.insert($0.id).inserted }
+            tracks += added
+            if !result.hasMore { return (tracks, summary) }
+            guard !added.isEmpty else { throw APIError.unavailable("收藏夹分页未返回新歌曲，请稍后重试。") }
+            page += 1
+        }
     }
     public func watchLater() async throws -> [Track] {
         try await request("/x/v2/history/toview").array("list").map(Self.track)

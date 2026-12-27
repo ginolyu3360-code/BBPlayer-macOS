@@ -122,11 +122,12 @@ public final class LibraryDatabase: LibraryRepository, @unchecked Sendable {
             try SyncEngine.capturePlaylist(playlistID, before: before, library: self, db: db)
         }
     }
-    public func renamePlaylist(_ id: String, title: String) throws {
+    public func renamePlaylist(_ id: String, title: String, summary: String? = nil) throws {
         try pool.write { db in
             let before = try SyncEngine.playlistState(id, in: db)
             guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM playlist WHERE id=?", arguments: [id]) else { return }
             var playlist = try JSONDecoder().decode(Playlist.self, from: data); playlist.title = title
+            if let summary { playlist.summary = summary }
             try db.execute(sql: "UPDATE playlist SET title=?,payload=? WHERE id=?", arguments: [title, try JSONEncoder().encode(playlist), id])
             try SyncEngine.capturePlaylist(id, before: before, library: self, db: db)
         }

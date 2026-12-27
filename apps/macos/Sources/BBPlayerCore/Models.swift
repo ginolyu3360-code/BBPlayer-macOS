@@ -62,11 +62,13 @@ public struct Playlist: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var count: Int
+    public var summary: String?
     public var coverURL: URL?
     public var kind: String
     public var remoteID: String?
     public var ownerID: Int64?
-    public init(id: String = UUID().uuidString, title: String, count: Int = 0, coverURL: URL? = nil, kind: String = "local", remoteID: String? = nil, ownerID: Int64? = nil) {
+    public init(id: String = UUID().uuidString, title: String, count: Int = 0, coverURL: URL? = nil, kind: String = "local", remoteID: String? = nil, ownerID: Int64? = nil, summary: String? = nil) {
+        self.summary = summary
         self.id = id; self.title = title; self.count = count; self.coverURL = coverURL
         self.kind = kind; self.remoteID = remoteID; self.ownerID = ownerID
     }

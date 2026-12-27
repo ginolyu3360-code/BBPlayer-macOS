@@ -5,6 +5,7 @@ private final class FixtureProtocol: URLProtocol {
     static var responseBody = Data()
     static var captured: URLRequest?
     static var keywordBodies: [String: Data] = [:]
+    static var favoritePages: [String: Data] = [:]
     static var capturedKeywords: [String] = []
     static var searchTimes: [Date] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -14,13 +15,27 @@ private final class FixtureProtocol: URLProtocol {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         let keyword = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "keyword" })?.value
+        let favoritePage = request.url?.path == "/x/v3/fav/resource/list"
+            ? URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "pn" })?.value : nil
         if let keyword { Self.capturedKeywords.append(keyword); Self.searchTimes.append(Date()) }
-        client?.urlProtocol(self, didLoad: keyword.flatMap { Self.keywordBodies[$0] } ?? Self.responseBody)
+        client?.urlProtocol(self, didLoad: favoritePage.flatMap { Self.favoritePages[$0] } ?? keyword.flatMap { Self.keywordBodies[$0] } ?? Self.responseBody)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() { }
 }
 final class RequestTests: XCTestCase {
+    func testFavoriteLoadsAllPagesEvenWhenFirstPageIsShort() async throws {
+        let api = client(body: #"{"code":0,"data":{"medias":[],"has_more":false}}"#)
+        FixtureProtocol.favoritePages = [
+            "1": Data(#"{"code":0,"data":{"info":{"intro":"Road mix"},"medias":[{"bvid":"first","title":"First"}],"has_more":true}}"#.utf8),
+            "2": Data(#"{"code":0,"data":{"medias":[{"bvid":"first","title":"First"},{"bvid":"second","title":"Second"}],"has_more":false}}"#.utf8)
+        ]
+        defer { FixtureProtocol.favoritePages = [:] }
+        let playlist = Playlist(title: "Fixture", kind: "favorite", remoteID: "42")
+        let (tracks, summary) = try await api.favoriteContents(playlist)
+        XCTAssertEqual(summary, "Road mix")
+        XCTAssertEqual(tracks.map(\.bvid), ["first", "second"])
+    }
     func testImportSearchUsesKeywordsWithoutLoginAndSkipsClassroomResults() async throws {
         let api = client(body: #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example/abcdefghijklmnopqrstuvwxyz012345.png","sub_url":"https://i.example/012345abcdefghijklmnopqrstuvwxyz.png"},"result":[{"type":"video","bvid":"BV1234567890","title":"Da Capo","author":"Artist"},{"type":"ketang","bvid":"BV0987654321","title":"Course"}]}}"#)
         let results = try await api.search("Da Capo HOYO-MiX", authenticated: false)

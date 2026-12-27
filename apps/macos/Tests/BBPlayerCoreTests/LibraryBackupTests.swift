@@ -21,6 +21,7 @@ final class LibraryBackupTests: XCTestCase {
         let other = Track(bvid: "other", title: "Other")
         let playlist = Playlist(title: "Original playlist")
         try source.savePlaylist(playlist, tracks: [other, old])
+        try source.renamePlaylist(playlist.id, title: playlist.title, summary: "Evening mix")
         try source.checkpointHistory(id: "event", track: old, started: Date(), listened: 42, completed: true)
         let song = try XCTUnwrap(source.songIdentity(sourceID: old.id))
         try source.replaceSource(songID: song.id, with: new)
@@ -49,6 +50,9 @@ final class LibraryBackupTests: XCTestCase {
         let prepared = try targetBackups.prepareRestore(from: file)
         XCTAssertEqual(prepared.songCount, 2); XCTAssertEqual(prepared.historyCount, 1)
         try targetBackups.restore(prepared)
+        XCTAssertEqual(try target.playlists().first?.summary, "Evening mix")
+        try target.renamePlaylist(playlist.id, title: playlist.title, summary: "")
+        XCTAssertEqual(try target.playlists().first?.summary, "")
         XCTAssertEqual(try target.songIdentity(sourceID: old.id)?.id, song.id)
         XCTAssertEqual(try target.activeSource(songID: song.id), new)
         try target.pool.read { db in
@@ -153,6 +157,7 @@ extension LibraryBackupTests {
         let prepared = try backups.prepareRestore(from: file)
         var edited = a; edited.title = "Current title"
         playlist.title = "Current playlist"
+        playlist.summary = "Local notes"
         try db.savePlaylist(playlist, tracks: [edited, b])
         try db.checkpointHistory(id: "same-event", track: edited, started: started, listened: 20, completed: true)
         XCTAssertGreaterThan(try backups.mergeConflictCount(prepared), 0)
@@ -164,6 +169,7 @@ extension LibraryBackupTests {
         XCTAssertEqual(try db.summary().ranking.first?.count, 1)
         XCTAssertEqual(try db.tracks(playlistID: playlist.id).count, 3)
         try backups.merge(prepared, preferImportedMetadata: true)
+        XCTAssertEqual(try db.playlists().first?.summary, "Local notes")
         XCTAssertEqual(try db.tracks(playlistID: playlist.id).first?.title, "Backup title")
         XCTAssertEqual(try db.summary().seconds, 20)
     }

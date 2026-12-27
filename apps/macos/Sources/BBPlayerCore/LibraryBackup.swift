@@ -111,7 +111,13 @@ public final class LibraryBackup: @unchecked Sendable {
         merged.tracks = try combine(current.tracks, incoming.tracks, key: { $0.id })
         merged.songs = try combine(current.songs, incoming.songs, key: { $0.id.uuidString })
         merged.sources = try combine(current.sources, incoming.sources, key: { $0.sourceID })
-        merged.playlists = try combine(current.playlists, incoming.playlists, key: { $0.id })
+        let summaries = Dictionary(uniqueKeysWithValues: current.playlists.map { ($0.id, $0.summary) })
+        let importedPlaylists = incoming.playlists.map { item in
+            var playlist = item
+            if playlist.summary == nil { playlist.summary = summaries[item.id] ?? nil }
+            return playlist
+        }
+        merged.playlists = try combine(current.playlists, importedPlaylists, key: { $0.id })
         merged.lyrics = try combine(current.lyrics, incoming.lyrics, key: { $0.sourceID })
         let currentLyrics = Set(current.lyrics.map(\.sourceID))
         merged.lyricChoices = merged.lyrics.filter { lyric in
