@@ -267,7 +267,7 @@ struct BilibiliCredentialAccess {
     func selectSearchSource(local: Bool) {
         guard !isRestoringLibrary, searchLocal != local else { return }
         searchLocal = local
-        submittedSearch = local ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        submittedSearch = query.trimmingCharacters(in: .whitespacesAndNewlines)
         navigate(.search)
     }
 

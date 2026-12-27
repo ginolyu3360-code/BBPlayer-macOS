@@ -101,7 +101,7 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
-    @MainActor func testSearchSharesDraftWithoutImplicitBilibiliRequests() async throws {
+    @MainActor func testSearchSubmitsOnSourceChangeButNotWhileTyping() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let config = URLSessionConfiguration.ephemeral
@@ -116,19 +116,20 @@ final class LibraryViewTests: XCTestCase {
         await settle(model)
         XCTAssertTrue(SearchFixture.requests.isEmpty)
 
+        model.submitSearch()
+        await settle(model)
+        XCTAssertEqual(SearchFixture.requests, ["雨夜"])
         model.selectSearchSource(local: true)
         await settle(model)
         XCTAssertEqual(model.tracks.map(\.id), [track.id])
+        model.query = " 雨夜 "
+        model.selectSearchSource(local: false)
         model.selectSearchSource(local: false)
         await settle(model)
-        XCTAssertEqual(model.query, "雨夜")
-        XCTAssertTrue(model.tracks.isEmpty)
-        XCTAssertTrue(SearchFixture.requests.isEmpty)
-
-        model.submitSearch()
-        await settle(model)
+        XCTAssertEqual(model.query, " 雨夜 ")
+        XCTAssertEqual(model.submittedSearch, "雨夜")
         XCTAssertEqual(model.tracks.map(\.title), ["Remote fixture"])
-        XCTAssertEqual(SearchFixture.requests, ["雨夜"])
+        XCTAssertEqual(SearchFixture.requests, ["雨夜", "雨夜"])
 
         model.query = "bad response"
         model.submitSearch()
@@ -150,6 +151,12 @@ final class LibraryViewTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(model.tracks.map(\.title), [track.title])
         XCTAssertNil(model.searchError)
+        let requests = SearchFixture.requests
+        model.query = "  "
+        model.selectSearchSource(local: false)
+        await settle(model)
+        XCTAssertEqual(SearchFixture.requests, requests)
+        XCTAssertTrue(model.tracks.isEmpty)
         model.clearSearch()
         await settle(model)
         XCTAssertEqual(model.submittedSearch, "")
