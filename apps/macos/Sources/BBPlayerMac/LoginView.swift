@@ -11,13 +11,36 @@ struct LoginView: View {
     @State private var generation = UUID()
     @State private var error: String?
     @State private var busy = false
+    @State private var useNewLogin = false
+    private var needsQR: Bool {
+        model.profile == nil &&
+            (useNewLogin || model.loginRecovery == nil || model.loginRecovery == .expired)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack { Text(model.profile == nil ? "登录 Bilibili" : "Bilibili 账号").font(.title2.bold()); Spacer(); Button("完成") { dismiss() } }
             if let profile = model.profile {
                 HStack { Artwork(url: profile.avatarURL).frame(width: 64, height: 64); Text(profile.name).font(.title3); Spacer(); Button("退出登录", role: .destructive) { Task { await model.logout() } } }
-                if model.loginForCurrentSessionOnly { Text("本次登录有效，下次打开后可重新扫码。").font(.caption).foregroundStyle(.secondary) }
+                if model.loginForCurrentSessionOnly {
+                    Text("已登录，但钥匙串未能保存或验证登录信息。请在退出前重试，否则下次可能需要重新扫码。")
+                    Button("授权并重试保存") { model.retrySavingLogin() }
+                } else {
+                    Text("登录信息已保存在本机钥匙串。").foregroundStyle(.secondary)
+                }
+            } else if model.accountOperationInProgress {
+                ProgressView("正在验证账号…")
+            } else if !needsQR {
+                let locked = model.loginRecovery == .keychain
+                Text(locked ? "更新后，macOS 可能要求重新授权。请允许 BBPlayer 读取钥匙串中保存的登录信息，授权后会验证原账号。" : "暂时无法验证 B 站账号。登录信息仍保存在本机，请检查网络后重试。")
+                HStack {
+                    Button(locked ? "授权并恢复登录" : "重试连接") {
+                        Task { await model.restoreLogin(authorizing: locked ? .interactive : nil) }
+                    }.buttonStyle(.borderedProminent)
+                    Button("改用扫码登录") { model.cancelLoginRetry(); useNewLogin = true }
+                }
             } else {
+                if model.loginRecovery == .expired { Text("B 站登录已失效，请重新扫码。") }
                 HStack {
                     Spacer()
                     VStack(spacing: 12) {
@@ -38,10 +61,16 @@ struct LoginView: View {
             }
             if let error { Text(error).foregroundStyle(.red).font(.caption) }
         }.padding(28).frame(width: 460)
-            .task(id: generation) { await poll() }
+            .task(id: needsQR ? generation : nil) {
+                guard needsQR else { return }
+                while model.accountOperationInProgress {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                }
+                if needsQR && !Task.isCancelled { await poll() }
+            }
     }
     private func poll() async {
-        guard model.profile == nil else { return }
+        guard model.profile == nil, !model.accountOperationInProgress else { return }
         qrImage = nil; error = nil; qrState = "正在生成二维码…"
         do {
             let qr = try await model.api.generateQR(); try Task.checkCancellation()

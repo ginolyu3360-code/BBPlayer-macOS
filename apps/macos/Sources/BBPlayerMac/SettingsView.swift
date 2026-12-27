@@ -110,11 +110,11 @@ struct SettingsView: View {
     private var account: some View {
         Form {
             Section("Bilibili") {
-                LabeledContent("账号", value: model.profile?.name ?? "未登录")
-                Button(model.profile == nil ? "登录 Bilibili" : "管理账号") { showAccount = true }
+                LabeledContent("账号", value: model.profile?.name ?? (model.loginRecovery == nil ? "未登录" : model.accountTitle))
+                Button(model.accountActionTitle) { showAccount = true }
             }
             Section("本机数据") {
-                Text("歌单、历史、偏好保存在本机 SQLite；凭据使用 Keychain。钥匙串无法静默保存时，本次登录在退出应用后失效。不上传统计；设备间同步需单独启用并配对。").font(.callout).foregroundStyle(.secondary)
+                Text("歌单、历史、偏好保存在本机 SQLite；凭据使用 Keychain。可在管理账号中重试保存或恢复登录。不上传统计；设备间同步需单独启用并配对。").font(.callout).foregroundStyle(.secondary)
             }
         }.formStyle(.grouped)
     }

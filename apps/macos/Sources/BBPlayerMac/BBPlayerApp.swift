@@ -9,7 +9,8 @@ import Sparkle
     @State private var startupError: String?
     var body: some Scene {
         WindowGroup("BBPlayer", id: "main") {
-            Group {
+            // Keep the startup task alive when the loading view becomes the main view.
+            ZStack {
                 if let model {
                     RootView(model: model).environment(model).onAppear {
                         QAOptions.report(["event": "interactive", "timestamp": Date().timeIntervalSince1970])

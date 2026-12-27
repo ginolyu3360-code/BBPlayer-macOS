@@ -9,6 +9,12 @@ struct BilibiliCredentialAccess {
     var save: (String) throws -> Void
     var remove: () throws -> Void
 
+    static let interactive = Self(
+        read: { try CredentialStore.read() },
+        save: { try CredentialStore.write($0) },
+        remove: { try CredentialStore.delete() }
+    )
+
     static let silent = Self(
         read: { try CredentialStore.read(allowInteraction: false) },
         save: { try CredentialStore.write($0, allowInteraction: false) },
@@ -53,7 +59,26 @@ struct BilibiliCredentialAccess {
     var profile: BilibiliProfile?
     private(set) var loginForCurrentSessionOnly = false
     @ObservationIgnored private var activeCookie = ""
-    @ObservationIgnored private var accountOperationInProgress = false
+    enum LoginRecovery: Equatable {
+        case keychain, connection, expired
+    }
+    private(set) var loginRecovery: LoginRecovery?
+    private(set) var accountOperationInProgress = false
+    @ObservationIgnored private var loginRetry: Task<Void, Never>?
+    var accountTitle: String {
+        if let profile { return profile.name }
+        if accountOperationInProgress { return "正在恢复账号…" }
+        switch loginRecovery {
+        case .keychain: return "解锁 B 站账号"
+        case .connection: return "重试连接 B 站"
+        case .expired: return "B 站登录已过期"
+        case nil: return "Bilibili 账号"
+        }
+    }
+    var accountActionTitle: String {
+        if profile != nil { return "管理 Bilibili 账号" }
+        return loginRecovery == nil ? "登录 Bilibili" : accountTitle
+    }
     private let accountDefaults: UserDefaults
     private let biliCredentials: BilibiliCredentialAccess
     private static let suppressAccountRestore = "suppress-bilibili-account-restore"
@@ -116,20 +141,69 @@ struct BilibiliCredentialAccess {
         await restoreLogin()
         updateVisibility()
     }
-    func restoreLogin() async {
+    func restoreLogin(authorizing access: BilibiliCredentialAccess? = nil, attempt: Int = 0) async {
         guard !accountOperationInProgress, profile == nil,
               !accountDefaults.bool(forKey: Self.suppressAccountRestore) else { return }
         accountOperationInProgress = true
         defer { accountOperationInProgress = false }
-        guard let cookie = try? biliCredentials.read() else { return }
+        cancelLoginRetry()
+        let cookie: String
+        do {
+            guard let saved = try (access ?? biliCredentials).read(), !saved.isEmpty else {
+                loginRecovery = nil
+                return
+            }
+            cookie = saved
+        } catch {
+            loginRecovery = .keychain
+            if access == nil { scheduleLoginRetry(attempt) }
+            return
+        }
         await api.setCookie(cookie)
         do {
             profile = try await api.profile()
             activeCookie = cookie
+            loginRecovery = nil
+            showLogin = false
+            if [.favorites, .collections, .following].contains(section) { loadSection() }
+        } catch APIError.loginRequired {
+            await api.setCookie("")
+            loginRecovery = .expired
         } catch {
             await api.setCookie("")
+            loginRecovery = .connection
+            if !Task.isCancelled { scheduleLoginRetry(attempt) }
         }
     }
+
+    private func scheduleLoginRetry(_ attempt: Int) {
+        let delays = [2, 8, 30]
+        guard delays.indices.contains(attempt) else { return }
+        loginRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delays[attempt])) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.loginRetry = nil
+            await self.restoreLogin(attempt: attempt + 1)
+        }
+    }
+
+    private func persistLogin(_ cookie: String, using access: BilibiliCredentialAccess) {
+        // Never restore a previous account if this write fails or cannot be verified.
+        accountDefaults.set(true, forKey: Self.suppressAccountRestore)
+        loginForCurrentSessionOnly = true
+        do {
+            try access.save(cookie)
+            guard try access.read() == cookie else { return }
+            accountDefaults.removeObject(forKey: Self.suppressAccountRestore)
+            loginForCurrentSessionOnly = false
+        } catch { return }
+    }
+
+    func retrySavingLogin(using access: BilibiliCredentialAccess = .interactive) {
+        guard !accountOperationInProgress, profile != nil, !activeCookie.isEmpty, loginForCurrentSessionOnly else { return }
+        persistLogin(activeCookie, using: access)
+    }
+
     /// The restore sheet prevents new UI edits while these existing writers drain.
     func restoreLibrary(_ prepared: PreparedLibraryRestore, merge: Bool = false, preferImportedMetadata: Bool = false) async throws {
         guard !isRestoringLibrary else { throw APIError.unavailable("资料恢复正在进行，请稍候。") }
@@ -430,6 +504,11 @@ struct BilibiliCredentialAccess {
         guard !isRestoringLibrary else { return }
         followedUploader = person; openedPlaylist = nil; tracks = []; following = []; page = 1; loadSection()
     }
+    func cancelLoginRetry() {
+        loginRetry?.cancel()
+        loginRetry = nil
+    }
+
     func login(cookie: String) async throws {
         guard !accountOperationInProgress else { throw APIError.unavailable("正在读取账号，请稍后再试。") }
         accountOperationInProgress = true
@@ -438,17 +517,12 @@ struct BilibiliCredentialAccess {
         let signedInProfile: BilibiliProfile
         do { signedInProfile = try await api.profile() }
         catch { await api.setCookie(activeCookie); throw error }
-        do {
-            try biliCredentials.save(cookie)
-            accountDefaults.removeObject(forKey: Self.suppressAccountRestore)
-            loginForCurrentSessionOnly = false
-        } catch {
-            accountDefaults.set(true, forKey: Self.suppressAccountRestore)
-            loginForCurrentSessionOnly = true
-        }
+        cancelLoginRetry()
+        loginRecovery = nil
+        persistLogin(cookie, using: biliCredentials)
         activeCookie = cookie
         profile = signedInProfile
-        showLogin = false
+        if !loginForCurrentSessionOnly { showLogin = false }
         loadSection()
     }
     func logout() async {
@@ -456,6 +530,8 @@ struct BilibiliCredentialAccess {
         accountOperationInProgress = true
         defer { accountOperationInProgress = false }
         accountDefaults.set(true, forKey: Self.suppressAccountRestore)
+        cancelLoginRetry()
+        loginRecovery = nil
         try? biliCredentials.remove()
         pauseImport()
         downloads.pauseAll()
@@ -668,5 +744,5 @@ struct BilibiliCredentialAccess {
             } catch { if !Task.isCancelled && libraryEpoch == epoch { message = "文件不可读取或导入未完成，已保留现有资料：" + error.localizedDescription } }
         }
     }
-    func shutdown() { compactPlayer.close(); pauseImport(); downloads.pauseAll(); player.shutdown() }
+    func shutdown() { loginRetry?.cancel(); compactPlayer.close(); pauseImport(); downloads.pauseAll(); player.shutdown() }
 }

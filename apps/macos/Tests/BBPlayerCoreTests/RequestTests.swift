@@ -83,6 +83,10 @@ final class RequestTests: XCTestCase {
         let scanned = try await client(body: #"{"code":0,"data":{"code":86090}}"#).pollQR("fixture-key")
         if case .scanned = scanned { } else { XCTFail("Expected scanned") }
     }
+    func testIncompleteProfileDoesNotInvalidateLogin() async throws {
+        do { _ = try await client(body: #"{"code":0,"data":{}}"#).profile(); XCTFail("Expected invalid response") }
+        catch APIError.invalidResponse { }
+    }
     func testExpiredLoginHasTypedErrorAndNoCookieInMessage() async throws {
         do { _ = try await client(body: #"{"code":-101,"message":"not logged in"}"#).profile(); XCTFail("Expected expired login") }
         catch APIError.loginRequired { }

@@ -70,7 +70,8 @@ public actor BilibiliClient: MediaSourceProvider {
     }
     public func profile() async throws -> BilibiliProfile {
         let body = try await request("/x/web-interface/nav")
-        guard body["isLogin"] as? Bool == true else { throw APIError.loginRequired }
+        guard let signedIn = body["isLogin"] as? Bool else { throw APIError.invalidResponse }
+        guard signedIn else { throw APIError.loginRequired }
         return BilibiliProfile(id: body.int64("mid"), name: body.string("uname"), avatarURL: Self.imageURL(body.string("face")))
     }
     public func search(_ query: String, page: Int = 1) async throws -> [Track] {

@@ -190,6 +190,59 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacyTheme), legacyContent)
     }
 
+    @MainActor func testLoginRecoveryAcrossRestartsAndKeychainDenial() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "login-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SearchFixture.self]
+        var stored = "stale"
+        var locked = false
+        var writable = false
+        let access = BilibiliCredentialAccess(read: {
+            if locked { throw CocoaError(.fileReadNoPermission) }
+            return stored
+        }, save: { if writable { stored = $0 } }, remove: { stored = "" })
+        func makeModel(_ name: String) throws -> AppModel {
+            try AppModel(dataRoot: root.appendingPathComponent(name),
+                         bilibiliClient: BilibiliClient(session: URLSession(configuration: config)),
+                         accountDefaults: defaults, biliCredentials: access)
+        }
+        let first = try makeModel("first")
+        defer { first.shutdown() }
+        try await first.login(cookie: "fixture-session")
+        XCTAssertTrue(first.loginForCurrentSessionOnly)
+        writable = true
+        first.retrySavingLogin(using: access)
+        XCTAssertFalse(first.loginForCurrentSessionOnly)
+        locked = true
+        let next = try makeModel("replacement")
+        defer { next.shutdown() }
+        await next.restoreLogin()
+        XCTAssertEqual(next.loginRecovery, .keychain)
+        let authorized = BilibiliCredentialAccess(read: { stored }, save: access.save, remove: access.remove)
+        await next.restoreLogin(authorizing: authorized)
+        locked = false
+        XCTAssertEqual(next.profile?.id, 42)
+        XCTAssertNil(next.loginRecovery)
+        let restarted = try makeModel("auto-update")
+        defer { restarted.shutdown() }
+        stored = "fixture-unavailable"
+        await restarted.restoreLogin()
+        XCTAssertEqual(restarted.loginRecovery, .connection)
+        XCTAssertEqual(stored, "fixture-unavailable")
+        stored = "fixture-session"
+        for _ in 0..<60 where restarted.profile == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(restarted.profile?.id, 42)
+        let expired = try makeModel("expired")
+        defer { expired.shutdown() }
+        stored = "fixture-expired"
+        await expired.restoreLogin()
+        XCTAssertEqual(expired.loginRecovery, .expired)
+        XCTAssertNil(expired.profile)
+    }
+
     @MainActor func testLoginRemainsUsableWhenKeychainDeniesSavingAndOldAccountIsNotRestored() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "account-tests." + UUID().uuidString
@@ -231,7 +284,7 @@ final class LibraryViewTests: XCTestCase {
                                   accountDefaults: defaults, biliCredentials: access)
         defer { second.shutdown() }
         await second.restoreLogin()
-        XCTAssertEqual(readCount, 1)
+        XCTAssertEqual(readCount, 2)
         XCTAssertEqual(stored, "new-account")
         XCTAssertEqual(second.profile?.name, "Account fixture")
     }
@@ -317,6 +370,11 @@ private final class SearchFixture: URLProtocol {
         if let keyword { Self.lock.withLock { Self.keywords.append(keyword) } }
         let body: String
         switch keyword {
+        case nil where request.value(forHTTPHeaderField: "Cookie") == "fixture-unavailable":
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        case nil where request.value(forHTTPHeaderField: "Cookie") == "fixture-expired":
+            body = #"{"code":0,"data":{"isLogin":false}}"#
         case nil:
             body = #"{"code":0,"data":{"isLogin":true,"mid":42,"uname":"Account fixture","wbi_img":{"img_url":"https://i.example/abcdefghijklmnopqrstuvwxyz012345.png","sub_url":"https://i.example/012345abcdefghijklmnopqrstuvwxyz.png"}}}"#
         case "bad response":
