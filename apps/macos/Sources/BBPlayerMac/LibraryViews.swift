@@ -173,7 +173,17 @@ struct HistoryView: View {
                 } else {
                     LazyVStack { ForEach(Array(model.tracks.enumerated()), id: \.element.id) { index, track in TrackRow(model: model, track: track, index: index + 1) } }
                 }
-                if model.hasMore { Button("加载更多") { model.loadMore() }.disabled(model.busy) }
+                if model.hasMore {
+                    HStack {
+                        if let error = model.paginationError {
+                            Label("后续记录加载失败", systemImage: "exclamationmark.circle")
+                                .foregroundStyle(.secondary).help(error).accessibilityHint(error)
+                        }
+                        Button(model.busy ? "加载中…" : model.paginationError == nil ? "加载更多" : "重试") {
+                            model.loadMore()
+                        }.buttonStyle(MDButtonStyle()).disabled(model.busy)
+                    }
+                }
             }.padding(28)
         }
         .sheet(isPresented: $showAnnualListening) { AnnualListeningView(database: model.database) }
@@ -287,6 +297,7 @@ struct ImportSearchView: View {
     @State private var query = ""
     @State private var submitted = ""
     @State private var generation = 0
+    @State private var waitingUntil: ContinuousClock.Instant?
     @State private var searching = false
     @State private var searched = false
     @State private var candidates: [Track] = []
@@ -309,8 +320,23 @@ struct ImportSearchView: View {
                 Button("只搜歌名") { query = song.title; search() }
                 Button("歌名和歌手") { query = song.title + " " + song.artist; search() }
                 Spacer()
-                if searching { ProgressView().controlSize(.small) }
-                else if !candidates.isEmpty { Text("\(candidates.count) 个结果").foregroundStyle(.secondary) }
+                if searching {
+                    ProgressView().controlSize(.small)
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        if let waitingUntil, waitingUntil > .now {
+                            let remaining = ContinuousClock.now.duration(to: waitingUntil)
+                            Text("等待 \(remaining.components.seconds + 1) 秒后搜索")
+                        } else {
+                            Text("正在搜索…")
+                        }
+                    }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    Button("取消搜索") {
+                        generation += 1
+                        waitingUntil = nil
+                        searching = false
+                        searched = false
+                    }.buttonStyle(.borderless)
+                } else if !candidates.isEmpty { Text("\(candidates.count) 个结果").foregroundStyle(.secondary) }
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if searched && !searching && error == nil && candidates.isEmpty {
@@ -321,16 +347,19 @@ struct ImportSearchView: View {
         }.padding(22).frame(width: 690, height: 500)
             .buttonStyle(MDButtonStyle()).background(colors.backdrop)
             .onAppear { query = song.title + " " + song.artist; search() }
-            .task(id: generation) {
-                guard generation > 0 else { return }
+            .task(id: generation) { [request = generation] in
+                guard searching, request == generation, !Task.isCancelled else { return }
                 do {
-                    let results = try await api.searchForImport(submitted)
+                    let results = try await api.searchForImport(submitted) { deadline in
+                        if request == generation && !Task.isCancelled { waitingUntil = deadline }
+                    }
                     try Task.checkCancellation()
+                    guard request == generation else { return }
                     candidates = results
                     searched = true
                     searching = false
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, request == generation else { return }
                     self.error = "搜索失败：" + error.localizedDescription
                     searched = true
                     searching = false
@@ -339,7 +368,9 @@ struct ImportSearchView: View {
     }
     private func search() {
         let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty else { return }
+        guard !input.isEmpty, !searching || submitted != input else { return }
+        waitingUntil = nil
+        searched = false
         submitted = input
         candidates = []
         error = nil
@@ -384,13 +415,19 @@ struct SelectableTrackList: View {
     let play: (Track) -> Void
     var editLocal: ((Track) -> Void)?
     var playlist: Playlist?
+    var playlistMenu: AnyView? = nil
     var onCoverVisible: ((Bool) -> Void)?
     var onEnd: (() -> Void)?
+    var onVisibleTrack: ((String) -> Void)? = nil
+    @State private var firstVisibleID: String?
+    @State private var coverVisible: Bool?
+    @State private var durationSummary: (request: DurationRequest, value: PlaylistDuration)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection: Set<String> = []
     @State private var replacement: TrackReplacement?
-    @Environment(\.playbackColors) private var colors
 
     var body: some View {
+        let durationRequest = durationRequest
         VStack(spacing: 0) {
             if !selection.isEmpty {
                 HStack {
@@ -402,19 +439,54 @@ struct SelectableTrackList: View {
             }
             List(selection: $selection) {
                 if let playlist {
-                    PlaylistCover(playlist: playlist, fallback: tracks.first?.coverURL)
+                    PlaylistCover(playlist: playlist, fallback: tracks.first?.coverURL, model: model,
+                                  playlistMenu: playlistMenu, tracks: tracks,
+                                  fullDuration: durationSummary?.request == durationRequest ? durationSummary?.value : nil)
                         .selectionDisabled().listRowSeparator(.hidden)
-                        .onAppear { onCoverVisible?(true) }
-                        .onDisappear { onCoverVisible?(false) }
+                        .id(VisibleSongFrames.coverID(playlist.id))
+                        .background {
+                            OverlayScroller()
+                            rowPosition(VisibleSongFrames.coverID(playlist.id))
+                        }
                 }
-                ForEach(tracks) { track in
-                    trackLabel(track).tag(track.id).id(track.id)
-                        .background { if track.id == tracks.first?.id { OverlayScroller() } }
-                        .onAppear { if track.id == tracks.last?.id { onEnd?() } }
+                ForEach(IndexedSongs(tracks: tracks), id: \.track.id) { index, track in
+                    MusicListRow(model: model, track: track, index: index + 1, play: { play(track) }) {
+                        actions([track])
+                    }
+                    .tag(track.id).id(track.id)
+                    .background {
+                        if index == 0 && playlist == nil { OverlayScroller() }
+                        if onVisibleTrack != nil || onCoverVisible != nil { rowPosition(track.id) }
+                        if index == tracks.count - 1, let onEnd {
+                            Color.clear.task(id: model.page) { onEnd() }.allowsHitTesting(false)
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .coordinateSpace(name: "songListViewport")
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: VisibleSongFrames.self, value: [
+                        VisibleSongFrames.viewportID: CGRect(origin: .zero, size: proxy.size)
+                    ])
+                }.allowsHitTesting(false)
+            }
+            .onPreferenceChange(VisibleSongFrames.self) { frames in
+                // List may keep an offscreen cover alive. Use its actual bounds, not its lifecycle.
+                guard let viewport = frames[VisibleSongFrames.viewportID],
+                      let id = VisibleSongFrames.first(in: frames, height: viewport.height), id != firstVisibleID else { return }
+                firstVisibleID = id
+                if let playlist {
+                    let visible = id == VisibleSongFrames.coverID(playlist.id)
+                    if coverVisible != visible {
+                        coverVisible = visible
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { onCoverVisible?(visible) }
+                    }
+                }
+                onVisibleTrack?(id)
+            }
             .contextMenu(forSelectionType: String.self) { ids in
                 actions(selected(ids))
             } primaryAction: { ids in
@@ -423,26 +495,38 @@ struct SelectableTrackList: View {
         }
         .onChange(of: selectionScope) { _, _ in selection = [] }
         .onChange(of: tracks.map(\.id)) { _, ids in selection.formIntersection(Set(ids)) }
+        .task(id: durationRequest) {
+            guard let durationRequest else { return }
+            do {
+                for try await summary in model.database.playlistDurations(playlistID: durationRequest.playlistID,
+                                                                           query: durationRequest.query) {
+                    guard !Task.isCancelled else { return }
+                    durationSummary = (durationRequest, summary)
+                }
+            } catch {
+                if !Task.isCancelled { durationSummary = nil }
+            }
+        }
         .sheet(item: $replacement, onDismiss: { model.player.endPreview() }) { value in
             SourceReplacementView(model: model, songID: value.id, original: value.track)
         }
     }
 
-    private func trackLabel(_ track: Track) -> some View {
-        HStack(spacing: 10) {
-            Artwork(url: track.coverURL, radius: 5).frame(width: 36, height: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.body.weight(.medium)).lineLimit(1).help(track.title)
-                Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 10)
-            if track.id == model.player.currentTrack?.id {
-                Image(systemName: "speaker.wave.2.fill")
-                    .foregroundStyle(colors.accent).accessibilityLabel("正在播放")
-            }
-            Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            ActionMenu(title: "歌曲操作") { actions([track]) }
-        }.padding(.vertical, 5)
+    private struct DurationRequest: Equatable {
+        let playlistID: String
+        let query: String
+    }
+
+    private var durationRequest: DurationRequest? {
+        guard let playlist, playlist.kind == "local" else { return nil }
+        return DurationRequest(playlistID: playlist.id, query: model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func rowPosition(_ id: String) -> some View {
+        GeometryReader { proxy in
+            Color.clear.preference(key: VisibleSongFrames.self,
+                                   value: [id: proxy.frame(in: .named("songListViewport"))])
+        }.allowsHitTesting(false)
     }
 
     private func selected(_ ids: Set<String>) -> [Track] {
@@ -510,26 +594,151 @@ private struct TrackReplacement: Identifiable {
     let id: UUID
     let track: Track
 }
+// Keep identity tied to the track when sorted, without copying all tracks on every scroll.
+private struct IndexedSongs: RandomAccessCollection {
+    let tracks: [Track]
+    var startIndex: Int { tracks.startIndex }
+    var endIndex: Int { tracks.endIndex }
+    subscript(position: Int) -> (index: Int, track: Track) { (position, tracks[position]) }
+}
+
+struct VisibleSongFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static let viewportID = "playlist-viewport"
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+
+    static func coverID(_ playlistID: String) -> String { "playlist-cover:" + playlistID }
+
+    static func first(in frames: [String: CGRect], height: CGFloat = .infinity) -> String? {
+        guard height > 0 else { return nil }
+        return frames.lazy.filter {
+            $0.key != viewportID && $0.value.maxY > 0 && $0.value.minY < height && $0.value.height > 0
+        }
+            .min { $0.value.minY < $1.value.minY }?.key
+    }
+}
+
+enum SongRowPlaybackStatus: Equatable {
+    case other, paused, starting, playing
+
+    init(trackID: String, currentID: String?, playing: Bool, requested: Bool) {
+        if currentID != trackID { self = .other }
+        else if playing { self = .playing }
+        else if requested { self = .starting }
+        else { self = .paused }
+    }
+
+    var canPause: Bool { self == .playing || self == .starting }
+
+    var indicator: (symbol: String, label: String)? {
+        switch self {
+        case .other: nil
+        case .paused: ("speaker.fill", "当前歌曲，已暂停")
+        case .starting: ("ellipsis", "正在准备播放")
+        case .playing: ("waveform", "正在播放")
+        }
+    }
+}
+
+private struct MusicListRow<Actions: View>: View {
+    @Bindable var model: AppModel
+    let track: Track
+    let index: Int
+    let play: () -> Void
+    @ViewBuilder let actions: () -> Actions
+    @Environment(\.playbackColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+    @State private var liked = false
+
+    var body: some View {
+        let status = SongRowPlaybackStatus(trackID: track.id, currentID: model.player.currentTrack?.id,
+                                           playing: model.player.isPlaying, requested: model.player.isPlaybackRequested)
+        let current = status != .other
+        HStack(spacing: 9) {
+            Group {
+                if let indicator = status.indicator {
+                    Image(systemName: indicator.symbol)
+                        .foregroundStyle(colors.accent)
+                        .symbolEffect(.variableColor.iterative, isActive: status == .playing && !reduceMotion)
+                        .accessibilityLabel(indicator.label)
+                } else {
+                    Text(String(index)).font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.65)
+                }
+            }.frame(width: 29)
+            Artwork(url: track.coverURL, radius: 7, seed: track.id).frame(width: 38, height: 38)
+                .overlay {
+                    if hovered {
+                        Button {
+                            if current { model.player.toggle() } else { play() }
+                        } label: {
+                            Image(systemName: status.canPause ? "pause.fill" : "play.fill")
+                                .foregroundStyle(.white).frame(width: 38, height: 38)
+                                .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 7))
+                        }.buttonStyle(.plain).accessibilityLabel(status.canPause ? "暂停" : "播放")
+                            .help(status.canPause ? "暂停" : "播放")
+                    }
+                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.title).font(.body.weight(.medium))
+                    .foregroundStyle(current ? colors.accent : Color.primary)
+                    .lineLimit(1).help(track.title)
+                Text(track.artist.nonEmpty ?? track.bvid).font(.caption)
+                    .foregroundStyle(.secondary).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 2) {
+                if hovered {
+                    Button { model.player.enqueue(track, next: true) } label: {
+                        ToolIcon(symbol: "text.line.first.and.arrowtriangle.forward")
+                    }.disabled(current).accessibilityLabel("下一首播放").help("下一首播放")
+                    if track.source == "bilibili" {
+                        Button {
+                            do {
+                                let next = try !model.database.isLiked(trackID: track.id)
+                                try model.database.setLiked(next, track: track)
+                                liked = next
+                            } catch { model.message = error.localizedDescription }
+                        } label: {
+                            ToolIcon(symbol: liked ? "heart.fill" : "heart")
+                                .foregroundStyle(liked ? colors.accent : Color.primary)
+                        }.accessibilityLabel(liked ? "取消喜欢" : "标记喜欢").help(liked ? "取消喜欢" : "标记喜欢")
+                    } else if !model.localPlaylists.isEmpty {
+                        Menu {
+                            ForEach(model.localPlaylists) { playlist in
+                                Button(playlist.title) { model.add(track, to: playlist) }
+                            }
+                        } label: { ToolIcon(symbol: "plus") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                            .accessibilityLabel("添加到歌单").help("添加到歌单")
+                    }
+                }
+            }.buttonStyle(.plain).frame(width: 58)
+            Text(track.duration > 0 && track.duration < Double(Int.max) ? MD.time(track.duration) : "–:––")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            ActionMenu(title: "歌曲操作", content: actions)
+        }.padding(.horizontal, 5).padding(.vertical, 5)
+            .background(hovered ? Color.primary.opacity(0.055) : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovered = inside
+                if inside, track.source == "bilibili" {
+                    liked = (try? model.database.isLiked(trackID: track.id)) ?? false
+                }
+            }
+    }
+}
+
 struct TrackRow: View {
     @Bindable var model: AppModel
     let track: Track
     let index: Int
-    @Environment(\.playbackColors) private var colors
-    @State private var hovered = false
     @State private var replacementSongID: UUID?
-    @State private var liked = false
     var body: some View {
-        HStack(spacing: 14) {
-            Text(String(index)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 26)
-            Artwork(url: track.coverURL, radius: 8).frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 5) { Text(track.title).font(.system(size: 13, weight: .medium)).lineLimit(1); Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            Spacer(minLength: 10)
-            Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            ActionMenu { actions }
-        }.padding(.horizontal, 10).padding(.vertical, 8)
-            .background(hovered ? colors.surface : .clear, in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle()).onTapGesture(count: 2) { model.play(track) }.onHover { hovered = $0 }.contextMenu { actions }
-            .onAppear { liked = (try? model.database.isLiked(trackID: track.id)) ?? false }
+        MusicListRow(model: model, track: track, index: index, play: { model.play(track) }) { actions }
+            .onTapGesture(count: 2) { model.play(track) }.contextMenu { actions }
             .sheet(isPresented: Binding(get: { replacementSongID != nil }, set: { if !$0 { replacementSongID = nil } }), onDismiss: { model.player.endPreview() }) {
                 if let replacementSongID { SourceReplacementView(model: model, songID: replacementSongID, original: track) }
             }
@@ -542,12 +751,11 @@ struct TrackRow: View {
         Menu("添加到歌单") { ForEach(model.localPlaylists) { playlist in Button(playlist.title) { model.add(track, to: playlist) } } }
         if track.source == "bilibili" {
             Button("下载离线音频") { model.download([track]) }
-        if track.source == "bilibili" {
+            let liked = (try? model.database.isLiked(trackID: track.id)) ?? false
             Button(liked ? "取消喜欢" : "标记喜欢") {
-                do { try model.database.setLiked(!liked, track: track); liked.toggle() }
+                do { try model.database.setLiked(!liked, track: track) }
                 catch { model.message = error.localizedDescription }
             }
-        }
             Button("展开分 P") { model.expandPages(track) }
         } else if track.source == "local" { Button("重新关联原文件…") { model.chooseLocalAudio(relinking: track) } }
         if track.source == "bilibili", let song = try? model.database.songIdentity(sourceID: track.id) {
@@ -561,17 +769,122 @@ struct TrackRow: View {
     }
 }
 
+struct PlaylistControls: View {
+    @Bindable var model: AppModel
+    let playlist: Playlist
+    var playlistMenu: AnyView? = nil
+
+    private var filtered: Bool {
+        (playlist.kind == "local" || model.showingDownloads)
+            && !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var whole: Bool {
+        playlist.kind == "local" || model.showingDownloads || playlist.kind == "favorite"
+            || (!model.hasMore && model.tracks.count >= playlist.count)
+    }
+    private var playTitle: String { filtered ? "播放筛选结果" : whole ? "播放全部" : "播放已加载" }
+    private var downloadTitle: String {
+        model.showingDownloads ? "管理下载" : filtered ? "下载筛选结果" : whole ? "下载全部" : "下载已加载歌曲"
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            controls(compact: false).fixedSize()
+            controls(compact: true)
+        }
+    }
+
+    private func controls(compact: Bool) -> some View {
+        let playbackDisabled = model.busy || model.displayedTracks.isEmpty
+        return HStack(spacing: compact ? 4 : 8) {
+            Group {
+                Button { model.playCollection() } label: {
+                    if compact { Image(systemName: "play.fill") }
+                    else { Label(playTitle, systemImage: "play.fill") }
+                }.buttonStyle(MDButtonStyle(prominent: true))
+                    .help(playTitle).accessibilityLabel(playTitle)
+                Button { shuffle() } label: { ToolIcon(symbol: "shuffle") }
+                    .buttonStyle(.plain)
+                    .help(whole ? "随机播放" : "随机播放已加载歌曲")
+                    .accessibilityLabel(whole ? "随机播放" : "随机播放已加载歌曲")
+            }.disabled(playbackDisabled)
+            Button {
+                if model.showingDownloads { model.navigate(.downloads) }
+                else { download() }
+            } label: {
+                ToolIcon(symbol: model.showingDownloads ? "arrow.down.circle.fill" : "arrow.down.circle")
+            }.buttonStyle(.plain).help(downloadTitle).accessibilityLabel(downloadTitle)
+                .disabled(!model.showingDownloads && playbackDisabled)
+            playlistMenu
+        }
+    }
+
+    private func shuffle() {
+        do {
+            let tracks = try model.collectionTracks()
+            guard let first = tracks.indices.randomElement() else { return }
+            if !model.player.snapshot.shuffled { model.player.toggleShuffle() }
+            model.player.setQueue(tracks, index: first)
+        } catch { model.message = error.localizedDescription }
+    }
+
+    private func download() {
+        do {
+            let tracks = try model.collectionTracks().filter { $0.source == "bilibili" }
+            guard !tracks.isEmpty else { model.notice = "没有可下载的在线歌曲"; return }
+            let before = model.downloads.jobs.count
+            model.download(tracks)
+            let count = model.downloads.jobs.count - before
+            model.notice = count > 0 ? "已添加 \(count) 首到下载列表" : "这些歌曲已在下载列表中"
+        } catch { model.message = error.localizedDescription }
+    }
+}
+
+enum PlaylistTimeSummary {
+    static func text(count: Int, tracks: [Track], hasMore: Bool, filtered: Bool,
+                     fullDuration: PlaylistDuration? = nil) -> String {
+        if let fullDuration {
+            let prefix = filtered ? "筛选结果 " : ""
+            return prefix + "\(fullDuration.trackCount) 首" + durationText(
+                count: fullDuration.trackCount, knownCount: fullDuration.knownCount, seconds: fullDuration.seconds, partial: false
+            )
+        }
+
+        let partial = hasMore || (!filtered && tracks.count < count)
+        let prefix = filtered ? "筛选结果 " : partial ? "已加载 " : ""
+        let countText = prefix + "\(tracks.count) 首" + (partial && !filtered && count > tracks.count ? " / 共 \(count) 首" : "")
+        let known = tracks.reduce(into: (count: 0, seconds: 0.0)) { result, track in
+            guard track.duration.isFinite, track.duration > 0 else { return }
+            result.count += 1
+            result.seconds += track.duration
+        }
+        return countText + durationText(count: tracks.count, knownCount: known.count, seconds: known.seconds, partial: partial)
+    }
+
+    private static func durationText(count: Int, knownCount: Int, seconds: Double, partial: Bool) -> String {
+        guard count > 0 else { return "" }
+        guard knownCount > 0, seconds < Double(Int.max) else { return " · 时长未知" }
+        let duration = MD.time(seconds)
+        if knownCount < count { return " · 已知时长 " + duration }
+        return (partial ? " · 已加载时长 " : " · 总时长 ") + duration
+    }
+}
+
 struct PlaylistCover: View {
     let playlist: Playlist
     var fallback: URL?
+    var model: AppModel? = nil
+    var playlistMenu: AnyView? = nil
+    var tracks: [Track] = []
+    var fullDuration: PlaylistDuration? = nil
     @Environment(\.playbackColors) private var colors
     @State private var expanded = false
 
     var body: some View {
-        HStack(spacing: 20) {
-            Artwork(url: playlist.coverURL ?? fallback, radius: 16)
-                .frame(width: 128, height: 128).shadow(color: .black.opacity(0.15), radius: 7, y: 3)
-            VStack(alignment: .leading, spacing: 9) {
+        HStack(spacing: 18) {
+            Artwork(url: playlist.coverURL ?? fallback, radius: 14, seed: playlist.id)
+                .frame(width: 120, height: 120).shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+            VStack(alignment: .leading, spacing: 8) {
                 Text(playlist.kind == "downloads" ? "离线音乐" : playlist.kind == "local" ? "我的歌单" : "B 站")
                     .font(.subheadline.bold()).foregroundStyle(colors.accent)
                 Text(playlist.title).font(.title.bold()).lineLimit(2).help(playlist.title)
@@ -581,10 +894,17 @@ struct PlaylistCover: View {
                             .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                     }.buttonStyle(.plain).help(expanded ? "收起简介" : "展开简介")
                 }
-                Text("\(playlist.count) 首").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }.padding(16).background(LinearGradient(colors: [colors.surface, colors.backdrop],
+                if let model {
+                    let filtered = !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Text(PlaylistTimeSummary.text(count: playlist.count, tracks: tracks, hasMore: model.hasMore,
+                                                  filtered: filtered, fullDuration: fullDuration))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    PlaylistControls(model: model, playlist: playlist, playlistMenu: playlistMenu)
+                } else {
+                    Text("\(playlist.count) 首").font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(16).background(LinearGradient(colors: [colors.selection, colors.surface.opacity(0.5)],
                                                 startPoint: .topLeading, endPoint: .bottomTrailing),
                                   in: RoundedRectangle(cornerRadius: 19))
         .padding(.horizontal, 8).padding(.bottom, 10)

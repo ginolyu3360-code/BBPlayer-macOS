@@ -349,7 +349,7 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertTrue(model.tracks.isEmpty)
     }
 
-    @MainActor func testCandidateListUsesOverlayScroller() throws {
+    @MainActor func testCandidateListRespectsSystemScrollerStyle() throws {
         _ = NSApplication.shared
         let tracks = (1...24).map {
             Track(bvid: "fixture\($0)", title: "午夜电台的雨声 · Chapter \($0)", artist: "远山", duration: 236)
@@ -364,8 +364,9 @@ final class LibraryViewTests: XCTestCase {
                 return nil
             }
             let scroll = try XCTUnwrap(findScrollView(host))
-            XCTAssertEqual(scroll.scrollerStyle, .overlay)
-            XCTAssertTrue(scroll.autohidesScrollers)
+            XCTAssertEqual(scroll.scrollerStyle, NSScroller.preferredScrollerStyle)
+            XCTAssertEqual(scroll.autohidesScrollers, NSScroller.preferredScrollerStyle == .overlay)
+            XCTAssertEqual(scroll.verticalScroller?.controlSize, .small)
             XCTAssertGreaterThan(scroll.documentView?.bounds.height ?? 0, scroll.bounds.height)
         }
     }
@@ -405,6 +406,9 @@ final class LibraryViewTests: XCTestCase {
         model.openLocalPlaylist(try XCTUnwrap(model.localPlaylists.first))
         await settle(model)
         try render(model, name: "playlist-narrow", size: CGSize(width: 900, height: 600))
+        model.playbackPanel = .queue
+        try render(model, name: "playlist-queue-900", size: CGSize(width: 900, height: 600))
+        model.playbackPanel = nil
         let song = try XCTUnwrap(model.database.songIdentity(sourceID: tracks[0].id))
         let replacement = SourceReplacementView(model: model, songID: song.id, original: tracks[0])
         let size = NSHostingView(rootView: replacement).fittingSize
@@ -418,9 +422,17 @@ final class LibraryViewTests: XCTestCase {
         model.selectSearchSource(local: false)
         model.navigate(.home)
         await settle(model)
+        let shelves = try XCTUnwrap(model.homeShelves)
+        XCTAssertEqual(shelves.frequent, model.localPlaylists.map(\.id))
+        XCTAssertEqual(shelves.additions.map(\.id), tracks.reversed().map(\.id))
+        try render(model, name: "home-shelves", size: CGSize(width: 1280, height: 1280))
         try render(model, name: "home-light-900", size: CGSize(width: 900, height: 600))
         model.playbackPanel = .queue
+        try renderView(RootView(model: model, sidebarVisible: false), name: "queue-no-sidebar", size: CGSize(width: 900, height: 600))
+        try render(model, name: "queue-light-900", size: CGSize(width: 900, height: 600))
+        XCTAssertEqual(model.playbackPanel, .queue)
         try render(model, name: "queue-light-1120", size: CGSize(width: 1120, height: 740))
+        XCTAssertEqual(model.playbackPanel, .queue)
         model.player.moveQueue(from: 1, to: 0)
         XCTAssertEqual(model.player.currentTrack?.title, longTitle)
         XCTAssertEqual(model.player.position, 51)
@@ -428,6 +440,8 @@ final class LibraryViewTests: XCTestCase {
         model.showPlayer = true
         model.player.preferences.appearance = "dark"
         model.playbackPanel = .queue
+        try render(model, name: "playing-queue-900", size: CGSize(width: 900, height: 600))
+        XCTAssertEqual(model.playbackPanel, .queue)
         try render(model, name: "compact-queue", size: CGSize(width: 1120, height: 740))
         try renderView(CompactPlayerView(model: model, pinned: true, setPinned: { _ in }, setExpanded: { _ in }),
                        name: "mini-player", size: CGSize(width: 360, height: 160))
@@ -540,6 +554,84 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertEqual(readCount, 2)
         XCTAssertEqual(stored, "new-account")
         XCTAssertEqual(second.profile?.name, "Account fixture")
+    }
+
+    @MainActor func testEmptyFilteredSearchAutomaticallyLoadsTheNextPage() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        let songs = (0..<101).map { Track(bvid: "result\($0)", title: String(format: "Song %03d", $0),
+                                         duration: $0 == 100 ? 420 : 120) }
+        try model.database.savePlaylist(Playlist(title: "Filtered"), tracks: songs)
+        model.query = "Song"
+        model.selectSearchSource(local: true)
+        await settle(model)
+        model.searchDuration = .long
+        XCTAssertTrue(model.displayedTracks.isEmpty)
+        XCTAssertTrue(model.hasMore)
+        let host = NSHostingView(rootView: RootView(model: model))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.orderFront(nil)
+        for _ in 0..<100 where model.hasMore { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.page, 2)
+        XCTAssertEqual(model.displayedTracks.map(\.id), [songs[100].id])
+        XCTAssertFalse(model.hasMore)
+    }
+
+    @MainActor func testScrolledPlaylistRestoresVisibleRowAfterNavigation() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        let songs = (0..<80).map { Track(bvid: "row\($0)", title: "Song \($0)", duration: 180) }
+        let list = Playlist(title: "Long playlist")
+        try model.database.savePlaylist(list, tracks: songs)
+        model.openLocalPlaylist(list)
+        await settle(model)
+        let host = NSHostingView(rootView: RootView(model: model))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.orderFront(nil)
+        @MainActor func songTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView, table.numberOfRows >= songs.count { return table }
+            for child in view.subviews {
+                if let table = songTable(child) { return table }
+            }
+            return nil
+        }
+        host.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(songTable(host))
+        table.scrollRowToVisible(42)
+        try await Task.sleep(for: .milliseconds(300))
+        let first = table.rows(in: table.visibleRect).location
+        guard (30...42).contains(first) else { return XCTFail("Expected a scrolled song list, got row \(first)") }
+        if let output = ProcessInfo.processInfo.environment["BBPLAYER_QA_SHOTS"] {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let folder = URL(fileURLWithPath: output)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("collapsed.png"))
+        }
+        model.navigate(.home)
+        await settle(model)
+        host.layoutSubtreeIfNeeded()
+        model.goBack()
+        await settle(model)
+        let anchor = try XCTUnwrap(model.returnAnchor)
+        XCTAssertTrue(songs[(first - 1)...first].contains { $0.id == anchor })
+        for _ in 0..<50 {
+            if let restored = songTable(host), abs(restored.rows(in: restored.visibleRect).location - first) <= 1 { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Restored row \(String(describing: songTable(host).map { $0.rows(in: $0.visibleRect).location })) instead of \(first)")
     }
 
     @MainActor func testSidebarClickSelectsTheVisibleRow() async throws {

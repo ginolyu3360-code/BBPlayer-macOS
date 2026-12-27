@@ -78,35 +78,51 @@ public actor BilibiliClient: MediaSourceProvider {
         try await search(query, page: page, authenticated: true)
     }
     public func search(_ query: String, page: Int = 1, authenticated: Bool) async throws -> [Track] {
+        try await searchPage(query, page: page, authenticated: authenticated).tracks
+    }
+    public func searchPage(_ query: String, page: Int, authenticated: Bool = true) async throws -> (tracks: [Track], hasMore: Bool) {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if let bvid = MediaLink.bvid(in: query) {
             let track = try await video(bvid: bvid)
             if let part = URLComponents(string: query)?.queryItems?.first(where: { $0.name == "p" })?.value.flatMap(Int.init), part > 1 {
                 let pages = try await pages(track)
                 guard pages.indices.contains(part - 1) else { throw APIError.unavailable("分 P 编号超出视频范围。") }
-                return [pages[part - 1]]
+                return ([pages[part - 1]], false)
             }
-            return [track]
+            return ([track], false)
         }
         if query.lowercased().hasPrefix("av"), let aid = Int64(query.dropFirst(2)) {
-            return [Self.track(try await request("/x/web-interface/wbi/view", parameters: ["aid": String(aid)], signed: true))]
+            return ([Self.track(try await request("/x/web-interface/wbi/view", parameters: ["aid": String(aid)], signed: true))], false)
         }
         if let url = URL(string: query), url.host == "b23.tv" {
             var request = URLRequest(url: url); request.httpMethod = "HEAD"
             let (_, response) = try await session.data(for: request)
             guard let destination = response.url?.absoluteString, MediaLink.bvid(in: destination) != nil else { throw APIError.unavailable("无法解析该 B 站短链接。") }
-            return try await search(destination, page: page, authenticated: authenticated)
+            return try await searchPage(destination, page: page, authenticated: authenticated)
         }
         let body = try await request("/x/web-interface/wbi/search/type", parameters: ["keyword": query, "search_type": "video", "page": String(page)], signed: true, authenticated: authenticated)
-        if body["result"] == nil, let count = body["numResults"] as? Int, count == 0 { return [] }
+        if body["result"] == nil, let count = body["numResults"] as? Int, count == 0 { return ([], false) }
         guard let results = body["result"] as? [[String: Any]] else { throw APIError.invalidResponse }
-        return results.filter { !$0.string("bvid").isEmpty && ($0.string("type").isEmpty || $0.string("type") == "video") }.map(Self.track)
+        let tracks = results.filter { !$0.string("bvid").isEmpty && ($0.string("type").isEmpty || $0.string("type") == "video") }.map(Self.track)
+        let hasMore = (body["numPages"] as? NSNumber).map { page < $0.intValue } ?? (results.count >= 20)
+        return (tracks, hasMore)
     }
-    public func searchForImport(_ query: String) async throws -> [Track] {
+    // Only a request that starts consumes a slot. A cancelled waiter never
+    // pushes back a later search. Check again after actor reentrancy.
+    func waitForImportSlot(onWait: (@MainActor @Sendable (ContinuousClock.Instant) -> Void)? = nil) async throws {
         let clock = ContinuousClock()
-        let scheduled = max(clock.now, nextImportSearch)
-        nextImportSearch = scheduled.advanced(by: importSearchInterval)
-        try await clock.sleep(until: scheduled)
+        while clock.now < nextImportSearch {
+            try Task.checkCancellation()
+            let deadline = nextImportSearch
+            if let onWait { await onWait(deadline) }
+            try await clock.sleep(until: deadline)
+        }
+        try Task.checkCancellation()
+        nextImportSearch = clock.now.advanced(by: importSearchInterval)
+    }
+
+    public func searchForImport(_ query: String, onWait: (@MainActor @Sendable (ContinuousClock.Instant) -> Void)? = nil) async throws -> [Track] {
+        try await waitForImportSlot(onWait: onWait)
         try Task.checkCancellation()
         return try await search(query, authenticated: false)
     }
@@ -175,18 +191,25 @@ public actor BilibiliClient: MediaSourceProvider {
         return body.array("list").map { Playlist(id: "favorite:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "favorite", remoteID: String($0.int64("id")), ownerID: userID, summary: $0.string("intro")) }
     }
     public func collections(userID: Int64, page: Int = 1) async throws -> [Playlist] {
+        try await collectionPage(userID: userID, page: page).playlists
+    }
+    public func collectionPage(userID: Int64, page: Int) async throws -> (playlists: [Playlist], hasMore: Bool) {
         let body = try await request("/x/v3/fav/folder/collected/list", parameters: ["up_mid": String(userID), "pn": String(page), "ps": "20", "platform": "web"])
-        return body.array("list").map { Playlist(id: "collection:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "collection", remoteID: String($0.int64("id")), ownerID: userID, summary: $0.string("intro")) }
+        let playlists = body.array("list").map { Playlist(id: "collection:\($0.int64("id"))", title: $0.string("title"), count: $0.int("media_count"), coverURL: Self.imageURL($0.string("cover")), kind: "collection", remoteID: String($0.int64("id")), ownerID: userID, summary: $0.string("intro")) }
+        let hasMore = (body["has_more"] as? NSNumber)?.boolValue ?? (playlists.count >= 20)
+        return (playlists, hasMore)
     }
     public func remoteTracks(_ playlist: Playlist, page: Int = 1) async throws -> [Track] {
         try await remoteTrackPage(playlist, page: page).tracks
     }
-    private func remoteTrackPage(_ playlist: Playlist, page: Int) async throws -> (tracks: [Track], hasMore: Bool, summary: String?) {
+    public func remoteTrackPage(_ playlist: Playlist, page: Int) async throws -> (tracks: [Track], hasMore: Bool, summary: String?) {
         guard let id = playlist.remoteID else { return ([], false, nil) }
         if playlist.kind == "collection" {
             let body = try await request("/x/space/fav/season/list", parameters: ["season_id": id, "pn": String(page), "ps": "30"])
             let tracks = body.array("medias").map(Self.track)
-            return (tracks, tracks.count == 30, nil)
+            let info = body.object("info")
+            let hasMore = (info["media_count"] as? NSNumber).map { page * 30 < $0.intValue } ?? (tracks.count >= 30)
+            return (tracks, hasMore, info["intro"] as? String)
         }
         let body = try await request("/x/v3/fav/resource/list", parameters: ["media_id": id, "pn": String(page), "ps": "30", "platform": "web"])
         let tracks = body.array("medias").map(Self.track)
@@ -214,8 +237,13 @@ public actor BilibiliClient: MediaSourceProvider {
         try await request("/x/v2/history/toview").array("list").map(Self.track)
     }
     public func following(userID: Int64, page: Int = 1) async throws -> [FollowingProfile] {
+        try await followingPage(userID: userID, page: page).profiles
+    }
+    public func followingPage(userID: Int64, page: Int) async throws -> (profiles: [FollowingProfile], hasMore: Bool) {
         let body = try await request("/x/relation/followings", parameters: ["vmid": String(userID), "pn": String(page), "ps": "50", "order": "desc"])
-        return body.array("list").map { FollowingProfile(id: $0.int64("mid"), name: $0.string("uname"), avatar: Self.imageURL($0.string("face"))) }
+        let profiles = body.array("list").map { FollowingProfile(id: $0.int64("mid"), name: $0.string("uname"), avatar: Self.imageURL($0.string("face"))) }
+        let hasMore = (body["total"] as? NSNumber).map { page * 50 < $0.intValue } ?? (profiles.count >= 50)
+        return (profiles, hasMore)
     }
     public func uploaderTracks(userID: Int64, page: Int = 1) async throws -> [Track] {
         let body = try await request("/x/space/wbi/arc/search", parameters: ["mid": String(userID), "pn": String(page), "ps": "30", "order": "pubdate"], signed: true)

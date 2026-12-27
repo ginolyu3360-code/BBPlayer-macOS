@@ -47,3 +47,21 @@ enum PlaylistSortOrder: String, CaseIterable, Sendable {
         }
     }
 }
+
+enum SearchDuration: String, CaseIterable {
+    case any = "全部时长"
+    case short = "不到 3 分钟"
+    case medium = "3 至 6 分钟"
+    case long = "6 分钟及以上"
+
+    func includes(_ seconds: Double) -> Bool {
+        if self == .any { return true }
+        guard seconds.isFinite, seconds > 0 else { return false }
+        switch self {
+        case .short: return seconds < 180
+        case .medium: return seconds >= 180 && seconds < 360
+        case .long: return seconds >= 360
+        case .any: return true
+        }
+    }
+}

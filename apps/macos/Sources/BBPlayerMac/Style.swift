@@ -32,6 +32,7 @@ actor ArtworkLoader {
 struct Artwork: View {
     var url: URL?
     var radius: CGFloat = 12
+    var seed: String? = nil
     @State private var image: NSImage?
     @Environment(\.playbackColors) private var colors
     var body: some View {
@@ -39,7 +40,17 @@ struct Artwork: View {
         colors.surface
             .overlay {
                 if let image { Image(nsImage: image).resizable().scaledToFill() }
-                else { Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary) }
+                else if let seed {
+                    let key = seed.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
+                    let tint = Color(hue: Double(key) / 360, saturation: 0.42, brightness: 0.78)
+                    LinearGradient(colors: [tint.opacity(0.72), colors.accent.opacity(0.20)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .overlay {
+                            Image(systemName: "opticaldisc.fill")
+                                .resizable().scaledToFit().padding(10)
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                } else { Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary) }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .contentShape(Rectangle())
@@ -51,6 +62,18 @@ struct Artwork: View {
             }
     }
 }
+private struct ControlHover: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+    func body(content: Content) -> some View {
+        content
+            .overlay(Capsule().fill(.primary.opacity(enabled && hovered ? 0.08 : 0)).allowsHitTesting(false))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
+            .onHover { hovered = $0 }
+    }
+}
+
 struct MDButtonStyle: ButtonStyle {
     @Environment(\.playbackColors) private var colors
     @Environment(\.isEnabled) private var enabled
@@ -62,6 +85,7 @@ struct MDButtonStyle: ButtonStyle {
             .foregroundStyle(prominent ? colors.ink : colors.accent)
             .background(prominent ? colors.accent : colors.selection, in: Capsule())
             .contentShape(Capsule())
+            .modifier(ControlHover())
             .opacity(enabled ? (configuration.isPressed ? 0.68 : 1) : 0.45)
     }
 }
@@ -104,8 +128,9 @@ struct OverlayScroller: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let scroll = enclosingScrollView else { return }
-            scroll.scrollerStyle = .overlay
-            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = NSScroller.preferredScrollerStyle
+            scroll.autohidesScrollers = scroll.scrollerStyle == .overlay
+            scroll.horizontalScroller?.controlSize = .small
             scroll.verticalScroller?.controlSize = .small
         }
     }
@@ -131,6 +156,7 @@ struct ActionMenu<Content: View>: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
+                .modifier(ControlHover())
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel(title).help(title)
@@ -165,6 +191,7 @@ struct CircleControl: View {
                 .frame(width: large ? 48 : 34, height: large ? 48 : 34)
                 .foregroundStyle(prominent ? colors.ink : active ? colors.accent : .primary)
                 .background(prominent ? colors.accent : large || active ? colors.selection : .clear, in: Circle())
+                .contentShape(Circle()).modifier(ControlHover())
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
             .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -174,9 +201,22 @@ struct PlaybackColors: Equatable {
     var hue = 0.49
     var dark = false
     var accent: Color {
-        // Keep green and yellow artwork accents legible against light surfaces.
-        let brightness = (0.10...0.52).contains(hue) ? 0.43 : 0.60
-        return Color(hue: hue, saturation: dark ? 0.42 : 0.78, brightness: dark ? 0.96 : brightness)
+        let angle = hue.isFinite ? hue - floor(hue) : 0.49
+        // Keep emphasis readable for both yellow-green and deep blue artwork.
+        let phase = angle * 6
+        let x = 1 - abs(phase.truncatingRemainder(dividingBy: 2) - 1)
+        let channels: (Double, Double, Double)
+        switch Int(phase) {
+        case 0: channels = (1, x, 0)
+        case 1: channels = (x, 1, 0)
+        case 2: channels = (0, 1, x)
+        case 3: channels = (0, x, 1)
+        case 4: channels = (x, 0, 1)
+        default: channels = (1, 0, x)
+        }
+        let intensity = channels.0 * 0.213 + channels.1 * 0.715 + channels.2 * 0.072
+        let value = dark ? 0.95 - 0.05 * intensity : 0.67 - 0.27 * intensity
+        return Color(hue: angle, saturation: dark ? 0.34 + 0.14 * intensity : 0.74, brightness: value)
     }
     var ink: Color { dark ? .black : .white }
     var backdrop: Color { dark ? Color(white: 0.105) : Color(white: 0.985) }

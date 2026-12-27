@@ -27,10 +27,13 @@ struct SourceReplacementView: View {
             }
             sourceCard("当前来源", track: current ?? original, preview: false)
             HStack {
-                Button { searching = true } label: {
+                Button { startSearch() } label: {
                     Label("搜索或粘贴 B 站链接 / BV 号", systemImage: "magnifyingglass")
                 }.disabled(saving)
                 if loadingParts { ProgressView().controlSize(.small); Text("正在读取分 P…").font(.caption) }
+                if video != nil, !loadingParts, parts.isEmpty, errorMessage != nil {
+                    Button("重试读取分 P") { requestParts() }
+                }
             }
             if parts.count > 1 {
                 Text("选择准确的分 P").font(.headline)
@@ -69,14 +72,16 @@ struct SourceReplacementView: View {
             .sheet(isPresented: $searching, onDismiss: { model.player.endPreview() }) {
                 let track = current ?? original
                 ImportSearchView(api: model.api, song: ExternalSong(id: songID.uuidString, title: track.title, artist: track.artist, duration: track.duration, source: track.source)) { selected in
-                    candidate = nil; parts = []; errorMessage = nil; video = selected; partRequest += 1; searching = false
+                    video = selected
+                    requestParts()
+                    searching = false
                 } preview: { model.player.preview($0) }
             }
             .task {
                 do { current = try model.database.activeSource(songID: songID) }
                 catch { errorMessage = "无法读取当前来源：" + error.localizedDescription }
             }
-            .task(id: partRequest) { await loadParts() }
+            .task(id: partRequest) { [request = partRequest] in await loadParts(request) }
             .onDisappear { model.player.endPreview() }
     }
 
@@ -97,18 +102,39 @@ struct SourceReplacementView: View {
         }.padding(14).background(preview ? colors.selection : colors.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func loadParts() async {
-        guard let video else { return }
+    private func startSearch() {
+        if loadingParts {
+            partRequest += 1
+            video = nil
+            loadingParts = false
+        }
+        searching = true
+    }
+
+    private func requestParts() {
+        candidate = nil
+        parts = []
+        errorMessage = nil
         loadingParts = true
+        partRequest += 1
+    }
+
+    private func loadParts(_ request: Int) async {
+        guard let video, loadingParts, request == partRequest, !Task.isCancelled else { return }
         do {
             let resolved = try await model.api.pages(video)
             try Task.checkCancellation()
-            guard !resolved.isEmpty else { throw APIError.unavailable("该视频没有可用的分 P，请选择其他来源。") }
+            guard request == partRequest else { return }
+            guard !resolved.isEmpty, resolved.allSatisfy({ ($0.cid ?? 0) > 0 }) else { throw APIError.unavailable("该视频没有可用的分 P，请选择其他来源。") }
             parts = resolved
-            candidate = resolved.count == 1 ? video.withPage(cid: resolved[0].cid!, title: nil, duration: resolved[0].duration) : nil
+            if resolved.count == 1, let cid = resolved[0].cid {
+                candidate = video.withPage(cid: cid, title: nil, duration: resolved[0].duration)
+            } else {
+                candidate = resolved.first { $0.id == video.id }
+            }
             loadingParts = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard request == partRequest, !Task.isCancelled else { return }
             loadingParts = false
             errorMessage = "读取来源失败：" + error.localizedDescription
         }

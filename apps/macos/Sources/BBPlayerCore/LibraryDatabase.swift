@@ -21,6 +21,12 @@ public struct ListeningEvent: Identifiable, Sendable {
     public var completed: Bool
 }
 
+public struct PlaylistDuration: Equatable, Sendable {
+    public let trackCount: Int
+    public let knownCount: Int
+    public let seconds: Double
+}
+
 public final class LibraryDatabase: LibraryRepository, @unchecked Sendable {
     public let pool: DatabasePool
     let databaseURL: URL
@@ -80,11 +86,41 @@ public final class LibraryDatabase: LibraryRepository, @unchecked Sendable {
     }
     public func playlistTracks(playlistID: String, query: String = "", limit: Int = Int.max, offset: Int = 0) throws -> [Track] {
         try pool.read { db in
-            let pattern = "%" + query.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
+            let pattern = Self.playlistSearchPattern(query)
             return try Row.fetchAll(db, sql: "SELECT t.payload FROM track t JOIN playlist_track pt ON pt.track_id=t.id WHERE pt.playlist_id=? AND (t.title LIKE ? ESCAPE '\\' OR t.artist LIKE ? ESCAPE '\\') ORDER BY pt.sort_order LIMIT ? OFFSET ?", arguments: [playlistID, pattern, pattern, limit, offset])
                 .map { try JSONDecoder().decode(Track.self, from: $0["payload"]) }
         }
     }
+
+    public func playlistDurations(playlistID: String, query: String = "") -> AsyncValueObservation<PlaylistDuration> {
+        let pattern = Self.playlistSearchPattern(query)
+        // Existing libraries store duration in the track payload. SQLite extracts only that
+        // field and returns one aggregate row, without decoding tracks or fetching more pages.
+        return ValueObservation.tracking { db in
+            let row = try Row.fetchOne(db, sql: """
+                WITH durations AS MATERIALIZED (
+                    SELECT CASE WHEN json_valid(CAST(t.payload AS TEXT))
+                        THEN json_extract(CAST(t.payload AS TEXT), '$.duration') END AS duration
+                    FROM playlist_track pt JOIN track t ON t.id = pt.track_id
+                    WHERE pt.playlist_id = ? AND (? = '%%' OR t.title LIKE ? ESCAPE '\\' OR t.artist LIKE ? ESCAPE '\\')
+                )
+                SELECT COUNT(*) AS track_count,
+                    COUNT(*) FILTER (WHERE duration > 0 AND duration <= ?) AS known_count,
+                    TOTAL(duration) FILTER (WHERE duration > 0 AND duration <= ?) AS seconds
+                FROM durations
+                """, arguments: [playlistID, pattern, pattern, pattern,
+                                  Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude])!
+            return PlaylistDuration(trackCount: row["track_count"], knownCount: row["known_count"], seconds: row["seconds"])
+        }.removeDuplicates().values(in: pool, bufferingPolicy: .bufferingNewest(1))
+    }
+
+    private static func playlistSearchPattern(_ query: String) -> String {
+        "%" + query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_") + "%"
+    }
+
     public func savePlaylist(_ playlist: Playlist, tracks: [Track]) throws {
         let data = try JSONEncoder().encode(playlist)
         try pool.write { db in
@@ -307,5 +343,39 @@ public final class LibraryDatabase: LibraryRepository, @unchecked Sendable {
         let data = try JSONEncoder().encode(track)
         try db.execute(sql: "INSERT INTO track VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,payload=excluded.payload", arguments: [track.id, track.title, track.artist, data])
         try SongIdentitySchema.ensureSource(trackID: track.id, in: db)
+    }
+}
+
+extension LibraryDatabase {
+    public struct HomeShelves: Sendable {
+        public let frequent: [String]
+        public let additions: [Track]
+    }
+
+    /// Rank playlists by listening time of their current songs. History has no playlist attribution.
+    public func homeShelves() throws -> HomeShelves {
+        try pool.read { db in
+            let frequent = try String.fetchAll(db, sql: """
+                WITH listening AS (
+                    SELECT hs.song_id, sum(h.listened) AS seconds
+                    FROM history h JOIN history_source_snapshot hs ON hs.history_id = h.id
+                    WHERE h.listened > 0 GROUP BY hs.song_id
+                )
+                SELECT pt.playlist_id FROM playlist_track pt
+                JOIN library_song s ON s.active_source_id = pt.track_id
+                JOIN listening l ON l.song_id = s.id
+                GROUP BY pt.playlist_id ORDER BY sum(l.seconds) DESC, pt.playlist_id LIMIT 4
+                """)
+            // No insertion timestamp on historical rows. Keep the local song insertion order
+            // across source changes and exclude tracks that only appeared in playback history.
+            let additions = try Data.fetchAll(db, sql: """
+                WITH members AS (SELECT DISTINCT track_id FROM playlist_track)
+                SELECT t.payload FROM library_song s JOIN track t ON t.id = s.active_source_id
+                LEFT JOIN members m ON m.track_id = t.id
+                WHERE m.track_id IS NOT NULL OR t.id LIKE 'local:%'
+                ORDER BY s.rowid DESC LIMIT 12
+                """).map { try JSONDecoder().decode(Track.self, from: $0) }
+            return HomeShelves(frequent: frequent, additions: additions)
+        }
     }
 }

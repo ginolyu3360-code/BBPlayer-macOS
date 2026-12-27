@@ -10,49 +10,75 @@ struct RootView: View {
     @FocusState private var panelFocus: PlaybackPanel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
-    @State private var sidebarVisible = true
+    @State private var sidebarVisible: Bool
     @AppStorage("sidebar-library-expanded") private var libraryExpanded = true
     @AppStorage("sidebar-playlists-expanded") private var playlistsExpanded = true
     @AppStorage("sidebar-bilibili-expanded") private var bilibiliExpanded = true
     @State private var collapsedCoverID: String?
+    @State private var restoredBrowser: UUID?
+    private var additions: [Track] { model.homeShelves?.additions ?? [] }
+    private var frequent: [Playlist] {
+        (model.homeShelves?.frequent ?? []).compactMap { id in model.localPlaylists.first { $0.id == id } }
+    }
+    @FocusState private var drawerFocused: Bool
     @State private var summary = ""
     @State private var newTitle = ""
     @State private var renaming: Playlist?
     @State private var deleting: Playlist?
 
+    init(model: AppModel, sidebarVisible: Bool = true) {
+        self.model = model
+        _sidebarVisible = State(initialValue: sidebarVisible)
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            let inlinePanel = geometry.size.width >= 1100
+            let drawerWidth = min(350, max(300, geometry.size.width * 0.29))
+            let inset = model.playbackPanel == nil ? 0 : drawerWidth
+            let sidebarLimit = max(174, min(270, geometry.size.width - inset - 425))
             VStack(spacing: 0) {
                 HSplitView {
                     if sidebarVisible {
-                        sidebar.frame(minWidth: 174, idealWidth: 204, maxWidth: 270)
+                        sidebar.frame(minWidth: 174, idealWidth: min(204, sidebarLimit), maxWidth: sidebarLimit)
                     }
-                    HStack(spacing: 0) {
-                        VStack(spacing: 0) {
-                            searchBar
-                            Divider()
-                            ZStack {
-                                browser
-                                    .opacity(model.showPlayer ? 0 : 1)
-                                    .allowsHitTesting(!model.showPlayer)
-                                    .disabled(model.showPlayer)
-                                    .accessibilityHidden(model.showPlayer)
-                                if model.showPlayer { nowPlaying }
+                    VStack(spacing: 0) {
+                        searchBar
+                        Divider()
+                        ZStack(alignment: .topLeading) {
+                            browser
+                                .opacity(model.showPlayer ? 0 : 1)
+                                .allowsHitTesting(!model.showPlayer)
+                                .disabled(model.showPlayer)
+                                .accessibilityHidden(model.showPlayer)
+                            if model.showPlayer { nowPlaying }
+                            if showingSuggestions {
+                                Color.clear.contentShape(Rectangle()).onTapGesture { searchFocused = false }
+                                suggestions
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        if inlinePanel, let panel = model.playbackPanel {
-                            Divider()
-                            playbackPanel(panel).frame(width: 300)
-                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(minWidth: 500, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     .background(colors.backdrop)
                 }
+                .padding(.trailing, inset)
+                .overlay(alignment: .trailing) {
+                    if let panel = model.playbackPanel {
+                        playbackPanel(panel)
+                            .frame(width: drawerWidth)
+                            .frame(maxHeight: .infinity)
+                            .background(colors.backdrop)
+                            .overlay(alignment: .leading) { Divider() }
+                            .shadow(color: .black.opacity(0.08), radius: 10, x: -3)
+                            .transition(reduceMotion ? .identity : .move(edge: .trailing))
+                            .task(id: panel) { drawerFocused = true }
+                    }
+                }
+                .clipped()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.playbackPanel)
                 PlaybackBar(model: model, panel: model.playbackPanel,
-                            centerWidth: min(600, geometry.size.width * 0.45), inlinePanel: inlinePanel, panelFocus: $panelFocus,
-                            toggle: togglePanel, close: closePanel, panelContent: playbackPanel)
+                            centerWidth: min(600, geometry.size.width * 0.45), panelFocus: $panelFocus,
+                            toggle: togglePanel)
                 if let deleted = model.deletedPlaylist {
                     HStack {
                         Text("已删除「\(deleted.title)」").lineLimit(1)
@@ -80,6 +106,7 @@ struct RootView: View {
                 Button { sidebarVisible.toggle() } label: {
                     Image(systemName: "sidebar.left")
                 }
+                .keyboardShortcut("s", modifiers: [.command, .control])
                 .help(sidebarVisible ? "隐藏侧栏" : "显示侧栏")
                 .accessibilityLabel(sidebarVisible ? "隐藏侧栏" : "显示侧栏")
             }
@@ -91,7 +118,7 @@ struct RootView: View {
             if let url = model.player.currentTrack?.coverURL,
                let value = try? await ArtworkLoader.shared.hue(for: url) { next = value }
             guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.38)) { model.playbackHue = next }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { model.playbackHue = next }
         }
         .preferredColorScheme(model.appearanceScheme)
         .sheet(isPresented: $model.showLogin) { LoginView(model: model) }
@@ -125,9 +152,19 @@ struct RootView: View {
         .onAppear {
             let action = openWindow
             model.reopenWindow = { action(id: "main") }
-            if model.section == .home && model.displayedTracks.isEmpty { model.loadSection() }
+            if model.section == .home && model.homeShelves == nil && !model.busy { model.loadSection() }
         }
-        .onChange(of: model.searchFocusRequest) { _, _ in searchFocused = true }
+        .onChange(of: model.localPlaylists) { _, _ in
+            if model.section == .home && model.homePlaylistSnapshot != model.localPlaylists && !model.busy && !model.isRestoringLibrary { model.loadSection() }
+        }
+        .onChange(of: model.browserID) { _, _ in collapsedCoverID = nil }
+        .onChange(of: model.query) { _, _ in
+            if searchFocused { model.playbackPanel = nil }
+        }
+        .onChange(of: model.searchFocusRequest) { _, _ in
+            model.playbackPanel = nil
+            searchFocused = true
+        }
         .onChange(of: model.player.currentTrack?.id) { _, _ in
             if model.section == .home { model.loadSection() }
         }
@@ -146,7 +183,7 @@ struct RootView: View {
                     navigation(.home)
                     sidebarHeading("曲库", expanded: $libraryExpanded)
                     if libraryExpanded {
-                        ForEach([LibrarySection.playlists, .localFiles, .downloads, .history]) { navigation($0) }
+                        ForEach([LibrarySection.playlists, .localFiles, .downloads, .history, .search]) { navigation($0) }
                     }
                     if !model.libraryPlaylists.isEmpty {
                         sidebarHeading("我的歌单", expanded: $playlistsExpanded)
@@ -232,6 +269,8 @@ struct RootView: View {
             TextField(model.searchLocal ? "搜索本地曲库" : "搜索歌曲、BV 号或 B 站链接", text: $model.query)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
+                .simultaneousGesture(TapGesture().onEnded { model.playbackPanel = nil })
+                .onExitCommand { searchFocused = false }
                 .onSubmit(submitSearch)
             if !model.query.isEmpty {
                 Button {
@@ -256,10 +295,13 @@ struct RootView: View {
             ScrollViewReader { proxy in
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .task {
-                        guard let anchor = model.returnAnchor else { return }
+                    .task(id: model.busy ? nil : model.browserID) {
+                        guard !model.busy, restoredBrowser != model.browserID else { return }
+                        restoredBrowser = model.browserID
+                        let target = model.returnAnchor ?? (model.section == .search ? model.searchAnchor : nil)
+                        guard let target else { return }
                         await Task.yield()
-                        if !Task.isCancelled { proxy.scrollTo(anchor) }
+                        if !Task.isCancelled { proxy.scrollTo(target, anchor: .top) }
                     }
             }.id(model.browserID)
         }
@@ -277,7 +319,7 @@ struct RootView: View {
                     let collapsed = collapsedCoverID == playlist.id && !model.displayedTracks.isEmpty
                     HStack(spacing: 8) {
                         if collapsed {
-                            Artwork(url: playlist.coverURL ?? model.displayedTracks.first?.coverURL, radius: 6)
+                            Artwork(url: playlist.coverURL ?? model.displayedTracks.first?.coverURL, radius: 6, seed: playlist.id)
                                 .frame(width: 32, height: 32)
                         }
                         Text(collapsed ? playlist.title : model.section.title)
@@ -291,24 +333,8 @@ struct RootView: View {
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small).accessibilityLabel("正在加载") }
                 if let playlist = model.displayedPlaylist {
-                    let local = playlist.kind == "local"
-                    let filtered = (local || model.showingDownloads) && !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    let whole = local || model.showingDownloads || playlist.kind == "favorite"
-                    Button {
-                        model.playCollection()
-                    } label: {
-                        Label(filtered ? "播放筛选结果" : (whole ? "播放全部" : "播放已加载"), systemImage: "play.fill")
-                    }.buttonStyle(MDButtonStyle(prominent: true)).disabled(model.displayedTracks.isEmpty || model.busy)
-                    ActionMenu(title: "歌单操作") {
-                        Group {
-                            Button(filtered ? "筛选结果加入队列" : (whole ? "全部加入队列" : "已加载歌曲加入队列")) { model.enqueueCollection() }
-                            if !model.showingDownloads { Button(playlist.kind == "favorite" ? "下载整个收藏夹" : (filtered ? "下载筛选结果" : (local ? "下载全部离线音频" : "下载已加载歌曲"))) { model.downloadCollection() } }
-                            if model.canContinueParts { Button("续播分 P") { model.continueParts() } }
-                        }.disabled(model.displayedTracks.isEmpty || model.busy)
-                        if model.showingDownloads {
-                            Button("管理下载") { navigate(.downloads) }
-                        } else { Button("刷新") { model.loadSection() } }
-                        if local { Divider(); playlistActions(playlist) }
+                    if collapsedCoverID == playlist.id && !model.displayedTracks.isEmpty {
+                        PlaylistControls(model: model, playlist: playlist, playlistMenu: playlistMenu(playlist))
                     }
                 } else if model.section == .playlists || model.section == .home {
                     Button { model.showImport = true } label: { Label("导入歌单", systemImage: "square.and.arrow.down") }
@@ -324,22 +350,7 @@ struct RootView: View {
                 }
             }.buttonStyle(.borderless)
             if model.section == .search {
-                HStack(spacing: 4) {
-                    ForEach([false, true], id: \.self) { local in
-                        let selected = model.searchLocal == local
-                        Button { model.selectSearchSource(local: local) } label: {
-                            Label(local ? "本地" : "B 站", systemImage: local ? "music.note.list" : "play.rectangle")
-                                .font(.callout.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? colors.accent : Color.secondary)
-                                .frame(width: 84, height: 30)
-                                .background(selected ? colors.selection : .clear, in: Capsule())
-                                .contentShape(Capsule())
-                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                    if !model.submittedSearch.isEmpty {
-                        Text("「\(model.submittedSearch)」").font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }.accessibilityElement(children: .contain).accessibilityLabel("搜索来源")
+                searchOptions.accessibilityElement(children: .contain).accessibilityLabel("搜索来源和筛选")
             }
             if model.openedPlaylist?.kind == "local" || model.showingDownloads {
                 HStack {
@@ -369,7 +380,7 @@ struct RootView: View {
         case .localFiles: LocalMusicView(model: model)
         case .history, .profile: HistoryView(model: model)
         default:
-            if model.section == .search, let error = model.searchError, model.displayedTracks.isEmpty {
+            if model.section == .search, let error = model.searchError, model.paginationError == nil, model.tracks.isEmpty {
                 ContentUnavailableView {
                     Label("搜索失败", systemImage: "exclamationmark.circle")
                 } description: { Text(error) }
@@ -386,9 +397,16 @@ struct RootView: View {
                 followingList
             } else if model.busy && model.openedPlaylist?.kind == "favorite" {
                 ProgressView("正在读取整个收藏夹…")
-            } else if model.displayedTracks.isEmpty && !model.busy {
-                if let playlist = model.displayedPlaylist { PlaylistCover(playlist: playlist) }
-                emptyContent
+            } else if model.section == .search && model.displayedTracks.isEmpty {
+                VStack {
+                    if !model.busy { emptyContent }
+                    moreButton
+                }
+                .task(id: model.busy ? nil : model.page) {
+                    if model.hasMore && model.paginationError == nil && model.searchError == nil { model.loadMore() }
+                }
+            } else if model.displayedTracks.isEmpty && !model.busy && model.displayedPlaylist == nil {
+                VStack { emptyContent; moreButton }
             } else {
                 tracks
             }
@@ -397,27 +415,13 @@ struct RootView: View {
 
     private var home: some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width >= 780
-            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 26))
-                              : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
+            let width = geometry.size.width
             MusicScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 24) {
                     if let current = model.player.currentTrack {
-                        Button { model.showPlayer = true } label: {
-                            HStack(spacing: 16) {
-                                Artwork(url: current.coverURL).frame(width: 78, height: 78)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(model.player.isPlaying ? "正在播放" : "播放详情")
-                                        .font(.caption.bold()).foregroundStyle(colors.accent)
-                                    Text(current.title).font(.title3.bold()).lineLimit(1)
-                                    Text(current.artist).lineLimit(1).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                            }.padding(14).background(colors.surface, in: RoundedRectangle(cornerRadius: 18))
-                        }.buttonStyle(.plain)
+                        listeningBanner(current, large: width >= 750)
                     }
-                    if model.libraryPlaylists.isEmpty && model.displayedTracks.isEmpty {
+                    if !model.busy && model.libraryPlaylists.isEmpty && model.tracks.isEmpty && additions.isEmpty {
                         ContentUnavailableView {
                             Label("开始听歌", systemImage: "music.note")
                         } description: { Text("找一首歌，或把收藏带到这里。") }
@@ -427,29 +431,224 @@ struct RootView: View {
                             Button("添加本地音乐") { model.chooseLocalAudio() }
                         }
                     }
-                    layout {
-                        if !model.displayedTracks.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("最近播放").font(.title3.bold())
-                                    Spacer()
-                                    Button("查看历史") { navigate(.history) }.buttonStyle(.borderless)
-                                }
-                                ForEach(Array(model.displayedTracks.enumerated()), id: \.element.id) { index, track in
-                                    TrackRow(model: model, track: track, index: index + 1)
-                                }
-                            }.frame(maxWidth: .infinity)
-                        }
-                        if !model.libraryPlaylists.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("我的歌单").font(.title3.bold())
-                                playlistGrid(model.libraryPlaylists)
-                            }.frame(maxWidth: .infinity)
+                    if !model.tracks.isEmpty {
+                        shelf("最近播放", tracks: model.tracks, width: width, history: true)
+                    }
+                    if !frequent.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("常听歌单").font(.title3.bold())
+                                Image(systemName: "info.circle").foregroundStyle(.secondary)
+                                    .help("按歌单内歌曲累计收听时长排序，同一首歌可计入多个歌单。")
+                                    .accessibilityLabel("按歌单内歌曲累计收听时长排序")
+                                Spacer()
+                                Button("全部歌单") { navigate(.playlists) }.buttonStyle(.borderless)
+                            }
+                            playlistGrid(frequent)
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                    if !additions.isEmpty {
+                        shelf("最近添加", tracks: additions, width: width, history: false)
+                    }
+                    if frequent.isEmpty && !model.libraryPlaylists.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("我的歌单").font(.title3.bold())
+                            playlistGrid(model.libraryPlaylists)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.bottom, 22)
             }
         }
+    }
+
+    private func listeningBanner(_ track: Track, large: Bool) -> some View {
+        HStack(spacing: large ? 24 : 16) {
+            Button { model.showPlayer = true } label: {
+                Artwork(url: track.coverURL, radius: 13, seed: track.id)
+                    .frame(width: large ? 138 : 102, height: large ? 138 : 102)
+                    .shadow(color: .black.opacity(0.13), radius: 10, y: 4)
+            }.buttonStyle(.plain).accessibilityLabel("打开播放详情")
+            VStack(alignment: .leading, spacing: 7) {
+                Label(model.player.isPlaying ? "正在播放" : "继续收听", systemImage: "waveform")
+                    .font(.caption.weight(.semibold)).foregroundStyle(colors.accent)
+                Button { model.showPlayer = true } label: {
+                    Text(track.title).font(.system(size: large ? 23 : 19, weight: .bold))
+                        .multilineTextAlignment(.leading).lineLimit(large ? 2 : 1)
+                }.buttonStyle(.plain).help(track.title)
+                Text(track.artist).lineLimit(1).foregroundStyle(.secondary)
+                HStack(spacing: 14) {
+                    Button { model.player.toggle() } label: {
+                        Label(model.player.isPlaying ? "暂停" : "播放", systemImage: model.player.isPlaying ? "pause.fill" : "play.fill")
+                    }.buttonStyle(MDButtonStyle(prominent: true))
+                    Button("播放详情") { model.showPlayer = true }.buttonStyle(.borderless)
+                }.padding(.top, 3)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(large ? 22 : 17).frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                colors.surface
+                if track.coverURL != nil {
+                    Artwork(url: track.coverURL).blur(radius: 30).opacity(0.21)
+                }
+                LinearGradient(colors: [colors.selection, colors.backdrop.opacity(0.85), colors.selection],
+                               startPoint: .leading, endPoint: .trailing)
+            }.allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func shelf(_ title: String, tracks: [Track], width: CGFloat, history: Bool) -> some View {
+        let columns = max(3, min(7, Int(max(width, 1) / 155)))
+        let size = min(178, max(102, floor((width - 40 - 14 * CGFloat(columns - 1)) / CGFloat(columns))))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title).font(.title3.bold())
+                Spacer()
+                if history { Button("查看历史") { navigate(.history) }.buttonStyle(.borderless) }
+            }
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        HomeTrackCard(track: track, width: size, current: model.player.currentTrack?.id == track.id) {
+                            guard !model.isRestoringLibrary else { return }
+                            model.player.setQueue(tracks, index: index)
+                        }
+                        .contextMenu {
+                            Button("下一首播放") { model.player.enqueue(track, next: true) }
+                            Button("加入播放队列") { model.player.enqueue(track) }
+                            Menu("添加到歌单") {
+                                ForEach(model.localPlaylists) { list in Button(list.title) { model.add(track, to: list) } }
+                            }.disabled(model.localPlaylists.isEmpty)
+                        }
+                    }
+                }.padding(.bottom, 6).background { OverlayScroller() }
+            }.frame(height: size + 54)
+        }
+    }
+
+    private var searchOptions: some View {
+        HStack(spacing: 4) {
+            ForEach([false, true], id: \.self) { local in
+                let selected = model.searchLocal == local
+                Button {
+                    searchFocused = false
+                    model.selectSearchSource(local: local)
+                } label: {
+                    Label(local ? "本地" : "B 站", systemImage: local ? "music.note.list" : "play.rectangle")
+                        .font(.callout.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? colors.accent : Color.secondary)
+                        .frame(width: 76, height: 30)
+                        .background(selected ? colors.selection : .clear, in: Capsule())
+                        .contentShape(Capsule())
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            if !model.submittedSearch.isEmpty {
+                Text("「\(model.submittedSearch)」").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if !model.tracks.isEmpty {
+                Menu {
+                    Picker("时长", selection: $model.searchDuration) {
+                        ForEach(SearchDuration.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.inline)
+                    Divider()
+                    Picker("已加载结果排序", selection: $model.searchOrder) {
+                        ForEach(PlaylistSortOrder.allCases, id: \.self) { order in
+                            Text(order == .manual ? "默认顺序" : order.label).tag(order)
+                        }
+                    }.pickerStyle(.inline)
+                    Divider()
+                    Button("重置筛选和排序") { resetFilters() }
+                } label: {
+                    let duration = model.searchDuration
+                    let order = model.searchOrder
+                    Label(duration != .any ? duration.rawValue : order != .manual ? order.label : "筛选与排序",
+                          systemImage: "slider.horizontal.3")
+                        .frame(height: 30).padding(.horizontal, 10)
+                        .background(duration == .any && order == .manual ? colors.surface : colors.selection, in: Capsule())
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("筛选和排序已加载的搜索结果")
+            }
+        }
+    }
+
+    private func resetFilters() {
+        model.searchDuration = .any
+        model.searchOrder = .manual
+    }
+
+    private var showingSuggestions: Bool {
+        guard searchFocused, model.playbackPanel == nil else { return false }
+        return model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? !model.searchHistory.isEmpty : !model.searchSuggestions.isEmpty
+    }
+
+    private var suggestions: some View {
+        let history = model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(history ? "最近搜索" : "本地曲库").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                if history { Button("清空") { model.clearSearchHistory() }.buttonStyle(.borderless) }
+                Button { searchFocused = false } label: { ToolIcon(symbol: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("收起搜索建议")
+            }.padding(.leading, 8)
+            if history {
+                MusicScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(model.searchHistory, id: \.self) { term in
+                            HStack {
+                                Button { model.query = term; submitSearch() } label: {
+                                    Label(term, systemImage: "clock.arrow.circlepath").lineLimit(1)
+                                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                Button { model.removeSearchHistory(term) } label: { ToolIcon(symbol: "xmark.circle") }
+                                    .buttonStyle(.plain).accessibilityLabel("删除搜索记录 " + term)
+                            }.padding(.leading, 8)
+                        }
+                    }
+                }.frame(height: CGFloat(min(6, model.searchHistory.count)) * 34)
+            } else {
+                ForEach(model.searchSuggestions) { track in
+                    Button {
+                        searchFocused = false
+                        model.query = track.title
+                        if model.searchLocal { submitSearch() }
+                        else { model.showPlayer = false; model.selectSearchSource(local: true, restorePrevious: false) }
+                    } label: {
+                        HStack {
+                            Artwork(url: track.coverURL, radius: 6).frame(width: 30, height: 30)
+                            Text(track.title).lineLimit(1)
+                            Spacer()
+                            Text(track.artist).foregroundStyle(.secondary).lineLimit(1)
+                            Image(systemName: "arrow.up.left").foregroundStyle(.secondary)
+                        }.padding(.horizontal, 8).frame(height: 38).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("在本地曲库搜索 " + track.title)
+                }
+            }
+        }
+        .padding(10).frame(maxWidth: 480)
+        .background(colors.backdrop, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08)).allowsHitTesting(false))
+        .shadow(color: .black.opacity(0.14), radius: 16, y: 7)
+        .padding(.horizontal, 20)
+    }
+
+    private func playlistMenu(_ playlist: Playlist) -> AnyView {
+        let filtered = !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let partial = playlist.kind == "collection" && model.hasMore
+        return AnyView(ActionMenu(title: "歌单操作") {
+            Button(filtered ? "筛选结果加入队列" : partial ? "已加载歌曲加入队列" : "全部加入队列") { model.enqueueCollection() }
+                .disabled(model.displayedTracks.isEmpty || model.busy)
+            if model.canContinueParts { Button("续播分 P") { model.continueParts() }.disabled(model.busy) }
+            if model.showingDownloads { Button("管理下载") { navigate(.downloads) } }
+            else { Button("刷新") { model.loadSection() } }
+            if playlist.kind == "local" { Divider(); playlistActions(playlist) }
+        })
     }
 
     private func playlistGrid(_ playlists: [Playlist]) -> some View {
@@ -460,7 +659,7 @@ struct RootView: View {
                     else { model.open(playlist) }
                 } label: {
                     VStack(alignment: .leading, spacing: 7) {
-                        Artwork(url: playlist.coverURL).aspectRatio(1, contentMode: .fit)
+                        Artwork(url: playlist.coverURL, seed: playlist.id).aspectRatio(1, contentMode: .fit)
                         Text(playlist.title).font(.headline).lineLimit(2)
                         Text("\(playlist.count) 首歌曲").font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -502,13 +701,15 @@ struct RootView: View {
                     .disabled(model.displayedTracks.isEmpty || model.busy)
             }
             SelectableTrackList(model: model, tracks: model.displayedTracks, selectionScope: selectionScope, play: model.play,
-                                playlist: model.displayedPlaylist, onCoverVisible: { [id = model.openedPlaylist?.id] visible in
-                if model.openedPlaylist?.id == id { collapsedCoverID = visible ? nil : id }
+                                playlist: model.displayedPlaylist, playlistMenu: model.displayedPlaylist.map(playlistMenu),
+                                onCoverVisible: { [id = model.displayedPlaylist?.id] visible in
+                if model.displayedPlaylist?.id == id { collapsedCoverID = visible ? nil : id }
             }, onEnd: {
-                if model.section == .search && model.searchError == nil { model.loadMore() }
-            })
-            if model.section == .search, let error = model.searchError {
-                HStack { Text(error).font(.caption); Spacer() }.padding(.horizontal, 20).padding(.top, 8)
+                if model.section == .search && model.searchError == nil && model.paginationError == nil { model.loadMore() }
+            }, onVisibleTrack: model.rememberListAnchor)
+            if model.displayedTracks.isEmpty && !model.busy {
+                Text(model.playlistQuery.isEmpty ? "歌单里还没有歌曲" : "没有匹配的歌曲，请修改或清除筛选。")
+                    .foregroundStyle(.secondary).padding()
             }
             moreButton
         }
@@ -519,7 +720,17 @@ struct RootView: View {
     }
 
     @ViewBuilder private var moreButton: some View {
-        if model.hasMore {
+        if let error = model.searchError, model.section == .search, !model.tracks.isEmpty {
+            HStack {
+                Text(error).lineLimit(2).font(.caption)
+                Button("重试") { model.loadSection(restoringPages: model.page) }
+            }.padding(10)
+        } else if let error = model.paginationError {
+            HStack {
+                Text(error).lineLimit(2).font(.caption)
+                Button("重试") { model.loadMore() }.disabled(model.busy)
+            }.padding(10)
+        } else if model.hasMore && model.section != .search {
             Button(model.busy ? "加载中…" : "加载更多") { model.loadMore() }
                 .disabled(model.busy).padding(10)
         }
@@ -529,8 +740,16 @@ struct RootView: View {
         let title: String
         let message: String
         if model.section == .search {
-            title = model.submittedSearch.isEmpty ? "搜索歌曲" : "没有找到歌曲"
-            message = model.submittedSearch.isEmpty ? "输入歌曲、歌手或粘贴 B 站链接，按回车搜索。" : "试试其他关键词，或切换搜索来源。"
+            if !model.tracks.isEmpty {
+                title = "当前时长范围内没有歌曲"
+                message = "可在上方重置筛选和排序。"
+            } else if model.searchLocal {
+                title = model.submittedSearch.isEmpty ? "搜索本地曲库" : "本地曲库没有匹配的歌曲"
+                message = "输入歌名或歌手，或切换到 B 站搜索。"
+            } else {
+                title = model.submittedSearch.isEmpty ? "搜索 B 站" : "B 站没有匹配的歌曲"
+                message = "输入歌曲、歌手或粘贴 BV 号、B 站链接。"
+            }
         } else if model.showingDownloads && model.downloads.completedTracks.isEmpty {
             title = "还没有已下载的歌曲"
             message = "下载完成的歌曲会自动显示在这里。"
@@ -565,6 +784,7 @@ struct RootView: View {
                 Text(item.title).font(.headline)
                 Spacer()
                 Button { closePanel(item) } label: { ToolIcon(symbol: "xmark") }
+                    .focused($drawerFocused).keyboardShortcut(.cancelAction)
                     .buttonStyle(.borderless).help("关闭\(item.title)").accessibilityLabel("关闭\(item.title)")
             }.padding(12)
             Divider()
@@ -577,7 +797,7 @@ struct RootView: View {
 
     private func togglePanel(_ item: PlaybackPanel) {
         if model.playbackPanel == item { closePanel(item) }
-        else { model.playbackPanel = item }
+        else { searchFocused = false; model.playbackPanel = item }
     }
 
     private func closePanel(_ item: PlaybackPanel) {
@@ -587,6 +807,7 @@ struct RootView: View {
     }
 
     private func navigate(_ section: LibrarySection) {
+        searchFocused = false
         model.showPlayer = false
         if model.section != section || model.openedPlaylist != nil || model.followedUploader != nil || model.expandedVideo != nil {
             model.navigate(section)
@@ -594,11 +815,13 @@ struct RootView: View {
     }
 
     private func openLocalPlaylist(_ playlist: Playlist) {
+        searchFocused = false
         model.showPlayer = false
         model.openLocalPlaylist(playlist)
     }
 
     private func submitSearch() {
+        searchFocused = false
         model.showPlayer = false
         model.submitSearch()
     }
@@ -616,5 +839,36 @@ struct RootView: View {
         else { model.createPlaylist(title, summary: detail) }
         renaming = nil
         model.showNewPlaylist = false
+    }
+}
+
+private struct HomeTrackCard: View {
+    let track: Track
+    let width: CGFloat
+    let current: Bool
+    let play: () -> Void
+    @State private var hovered = false
+    @Environment(\.playbackColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: play) {
+            VStack(alignment: .leading, spacing: 5) {
+                Artwork(url: track.coverURL, radius: 12, seed: track.id).frame(width: width, height: width)
+                    .overlay(alignment: .bottomTrailing) {
+                        if hovered || current {
+                            Image(systemName: hovered ? "play.fill" : "waveform")
+                                .font(.callout.bold()).foregroundStyle(.white)
+                                .frame(width: 32, height: 32).background(.black.opacity(0.62), in: Circle())
+                                .padding(8).transition(.opacity)
+                        }
+                    }
+                Text(track.title).font(.body.weight(.medium)).lineLimit(1)
+                    .foregroundStyle(current ? colors.accent : Color.primary)
+                Text(track.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }.frame(width: width, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: hovered)
+            .help(track.title).accessibilityLabel("播放 " + track.title + " " + track.artist)
     }
 }

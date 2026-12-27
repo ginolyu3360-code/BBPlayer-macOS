@@ -118,3 +118,11 @@ Verification: 68 core and 10 AppKit tests passed; Release packaging and persiste
 The current working tree adds stable song/source identity and protected replacement, typed portable backup/merge/restore, automatic protection, original local-file references/relinking, bounded playback recovery, causal LAN synchronization and local recording, pinned TLS pairing/revocation, optional audio quality selection/EQ, a shared-engine mini player and lyric appearance presets. The personal Android variant implements the corresponding library/sync/audio paths and preserves its existing player services.
 
 See `docs/personal-dual-platform.md` at the repository root for user workflows and boundaries. Earlier pending lists are historical; device acceptance remains open. No current implementation record authorizes installation, Git publication or contacting another repository. Audio capability selection and generated PCM checks are not physical decoder/output acceptance.
+
+## Native browsing and playback update
+
+- Home reads recent playback, playlist listening totals and recent library additions off the main thread. A song contributes listening time to every current playlist containing it. Older libraries lack membership timestamps, so recent additions use song insertion order and exclude history-only entries.
+- Search retains separate local and Bilibili results, filters and positions during the session. The last 12 eligible search terms are stored per profile. Links are excluded. Duration and order apply to loaded results, and an empty filtered page can still fetch the next page.
+- Local playlist duration uses a live SQLite aggregate over matching rows. Remote lists distinguish loaded and known durations. The header keeps actions available after the cover leaves the viewport.
+- The queue and lyrics drawer reserves space beside the content and leaves the transport visible. Escape closes it. Control-Command-S toggles the sidebar, Command-F focuses search, and Command-[ returns to the previous page.
+- Run `swift test --package-path apps/macos` with `BBPLAYER_QA_SHOTS` set to a local output directory to capture fixture windows. LibraryViewTests exercises native scrolling, navigation, automatic filtered pagination, sidebar clicks, and light and dark window layouts.
