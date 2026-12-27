@@ -175,6 +175,40 @@ public final class SyncEngine: @unchecked Sendable {
             }
         }
     }
+    /// Read the causal vector, latest server-confirmed operation per actor and outbox
+    /// from one SQLite snapshot. A confirmed ID is a rollback witness, not a secret.
+    public func cloudSnapshot(peer: String) throws -> (revision: [String: Int64], confirmed: [String], operations: [SyncOperation]) {
+        try library.pool.read { db in
+            try checkPaused(db)
+            let revision = try revisions(db)
+            let confirmed = try String.fetchAll(db, sql: """
+                SELECT id FROM (SELECT o.id,ROW_NUMBER() OVER(PARTITION BY o.actor ORDER BY o.sequence DESC) AS rank
+                FROM sync_ack a JOIN sync_operation o ON o.id=a.operation_id WHERE a.peer=? AND o.applied=1)
+                WHERE rank=1 ORDER BY id
+                """, arguments: [peer])
+            let operations = try Data.fetchAll(db, sql: "SELECT payload FROM sync_operation o WHERE applied=1 AND NOT EXISTS(SELECT 1 FROM sync_ack a WHERE a.peer=? AND a.operation_id=o.id) ORDER BY (SELECT COALESCE(SUM(value),0) FROM json_each(o.payload,'$.context')),o.actor,o.sequence LIMIT 200", arguments: [peer]).map { try JSONDecoder().decode(SyncOperation.self, from: $0) }
+            return (revision, confirmed, operations)
+        }
+    }
+
+    /// Cloud responses are atomic: a malformed, incomplete or conflicting page
+    /// must never commit a subset, including unapplied operations or upload ACKs.
+    public func receiveCloudPage(_ operations: [SyncOperation], peer: String, uploaded: [String]) throws -> [String] {
+        try library.pool.write { db in
+            try checkPaused(db)
+            let before = try revisions(db)
+            guard Set(operations.map(\.id)).count == operations.count,
+                  operations.allSatisfy({ $0.actor != actor || $0.sequence <= (before[actor] ?? 0) }) else { throw CloudSyncError.invalidResponse }
+            if !operations.isEmpty { try ingest(operations, in: db) }
+            let received = operations.map(\.id)
+            for id in received + uploaded {
+                guard try Bool.fetchOne(db, sql: "SELECT applied FROM sync_operation WHERE id=?", arguments: [id]) == true else { throw CloudSyncError.missingDependencies }
+                try db.execute(sql: "INSERT OR IGNORE INTO sync_ack VALUES(?,?)", arguments: [peer, id])
+            }
+            return received
+        }
+    }
+
     public func exportSeed() throws -> SyncSeed {
         try library.pool.read { db in
             try checkPaused(db)

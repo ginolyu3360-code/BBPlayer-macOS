@@ -157,7 +157,8 @@ struct BilibiliCredentialAccess {
         guard !QAOptions.enabled else { updateVisibility(); return }
         do { let backups = backups; _ = try await Task.detached { try backups.automaticIfNeeded() }.value }
         catch { message = "自动备份未完成：" + error.localizedDescription }
-        if UserDefaults.standard.bool(forKey: "lan-sync-enabled") { lan.enable(allowInteraction: false) }
+        lan.resumeCloud()
+        if !lan.cloudConfigured, UserDefaults.standard.bool(forKey: "lan-sync-enabled") { lan.enable(allowInteraction: false) }
         await restoreLogin()
         updateVisibility()
     }
@@ -227,6 +228,7 @@ struct BilibiliCredentialAccess {
     /// The restore sheet prevents new UI edits while these existing writers drain.
     func restoreLibrary(_ prepared: PreparedLibraryRestore, merge: Bool = false, preferImportedMetadata: Bool = false) async throws {
         guard !isRestoringLibrary else { throw APIError.unavailable("资料恢复正在进行，请稍候。") }
+        lan.stopCloud()
         lan.stop()
         isRestoringLibrary = true
         defer { isRestoringLibrary = false }
@@ -783,5 +785,5 @@ struct BilibiliCredentialAccess {
             } catch { if !Task.isCancelled && libraryEpoch == epoch { message = "文件不可读取或导入未完成，已保留现有资料：" + error.localizedDescription } }
         }
     }
-    func shutdown() { loginRetry?.cancel(); compactPlayer.close(); pauseImport(); downloads.pauseAll(); player.shutdown() }
+    func shutdown() { loginRetry?.cancel(); lan.shutdown(); compactPlayer.close(); pauseImport(); downloads.pauseAll(); player.shutdown() }
 }
