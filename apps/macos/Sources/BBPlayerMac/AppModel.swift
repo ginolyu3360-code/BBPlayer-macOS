@@ -264,6 +264,7 @@ struct BilibiliCredentialAccess {
         localPlaylists = (try? database.playlists()) ?? []
         summary = try? database.summary()
         historyEvents = []; historyDate = nil; openedPlaylist = nil
+        previousPages.removeAll(); expandedVideo = nil; followedUploader = nil; following = []; returnAnchor = nil
         tracks = []; playlists = []; section = .playlists
         isRestoringLibrary = false
         loadSection()
@@ -272,8 +273,87 @@ struct BilibiliCredentialAccess {
         player.onTrackChanged = { [weak self] track in self?.loadLyrics(track) }
         player.onError = { [weak self] error in self?.message = error.localizedDescription }
     }
+    private struct BrowserPage {
+        let section: LibrarySection
+        let playlist: Playlist?
+        let uploader: FollowingProfile?
+        let parts: Track?
+        let tracks: [Track]
+        let playlists: [Playlist]
+        let following: [FollowingProfile]
+        let page: Int
+        let hasMore: Bool
+        let filter: String
+        let sort: PlaylistSortOrder
+        let query: String
+        let submitted: String
+        let local: Bool
+        let searchError: String?
+        let date: Date?
+        let events: [ListeningEvent]
+        let anchor: String?
+        let reload: Bool
+
+        var title: String { playlist?.title ?? uploader?.name ?? parts?.title ?? section.title }
+    }
+    private var previousPages: [BrowserPage] = []
+    private(set) var expandedVideo: Track?
+    private(set) var returnAnchor: String?
+    private(set) var browserID = UUID()
+    var backTitle: String? { previousPages.last?.title }
+
+    private func rememberPage(anchor: String? = nil) {
+        previousPages.append(BrowserPage(section: section, playlist: openedPlaylist, uploader: followedUploader,
+            parts: expandedVideo, tracks: tracks, playlists: playlists, following: following,
+            page: page, hasMore: hasMore, filter: playlistQuery, sort: playlistSort,
+            query: section == .search ? submittedSearch : query, submitted: submittedSearch, local: searchLocal,
+            searchError: searchError, date: historyDate, events: historyEvents, anchor: anchor,
+            reload: busy && tracks.isEmpty && playlists.isEmpty && following.isEmpty && !showingDownloads))
+        if previousPages.count > 24 { previousPages.removeFirst() }
+        returnAnchor = nil
+        browserID = UUID()
+    }
+
+    func goBack() {
+        guard !isRestoringLibrary else { return }
+        if showPlayer { showPlayer = false; return }
+        guard let saved = previousPages.popLast() else { return }
+        routeTask?.cancel()
+        routeID = UUID()
+        busy = false
+        section = saved.section
+        openedPlaylist = saved.playlist
+        followedUploader = saved.uploader
+        expandedVideo = saved.parts
+        tracks = saved.tracks
+        playlists = saved.playlists
+        following = saved.following
+        page = saved.page
+        hasMore = saved.hasMore
+        playlistQuery = saved.filter
+        playlistSort = saved.sort
+        query = saved.query
+        submittedSearch = saved.submitted
+        searchLocal = saved.local
+        searchError = saved.searchError
+        historyDate = saved.date
+        historyEvents = saved.events
+        returnAnchor = saved.anchor
+        browserID = UUID()
+        if saved.reload { loadSection() }
+    }
+
     func navigate(_ destination: LibrarySection) {
         guard !isRestoringLibrary else { return }
+        if destination != section || openedPlaylist != nil || followedUploader != nil || expandedVideo != nil {
+            rememberPage()
+        }
+        enterSection(destination)
+    }
+
+    private func enterSection(_ destination: LibrarySection) {
+        expandedVideo = nil
+        hasMore = false
         playlistQuery = ""; historyDate = nil; historyEvents = []
         section = destination; followedUploader = nil; openedPlaylist = nil; page = 1; tracks = []; playlists = []; following = []
         loadSection()
@@ -282,15 +362,17 @@ struct BilibiliCredentialAccess {
         guard !isRestoringLibrary else { return }
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
+        if section != .search || submittedSearch != keyword { rememberPage() }
         submittedSearch = keyword
-        navigate(.search)
+        enterSection(.search)
     }
 
     func selectSearchSource(local: Bool) {
         guard !isRestoringLibrary, searchLocal != local else { return }
+        if section != .search { rememberPage() }
         searchLocal = local
         submittedSearch = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        navigate(.search)
+        enterSection(.search)
     }
 
     func clearSearch() {
@@ -351,7 +433,9 @@ struct BilibiliCredentialAccess {
                     case .collections: guard let profile else { showLogin = true; return }; resultPlaylists = try await api.collections(userID: profile.id, page: requestedPage)
                     case .following: guard let profile else { showLogin = true; return }; resultFollowing = try await api.following(userID: profile.id, page: requestedPage)
                     case .watchLater: resultTracks = try await api.watchLater()
-                    case .multipart: resultTracks = (try database.state([Track].self, key: "multipart")) ?? []
+                    case .multipart:
+                        if let expandedVideo { resultTracks = try await api.pages(expandedVideo) }
+                        else { resultTracks = (try database.state([Track].self, key: "multipart")) ?? [] }
                     case .history, .profile:
                         let database = database
                         let date = historyDate
@@ -398,12 +482,15 @@ struct BilibiliCredentialAccess {
     }
     func openLocalPlaylist(_ playlist: Playlist) {
         guard !isRestoringLibrary else { return }
-        section = .playlists
-        followedUploader = nil
         open(playlist)
     }
     func open(_ playlist: Playlist) {
         guard !isRestoringLibrary else { return }
+        if openedPlaylist?.id != playlist.id { rememberPage(anchor: playlist.id) }
+        if playlist.kind == "local" || playlist.kind == "downloads" { section = .playlists }
+        expandedVideo = nil
+        followedUploader = nil
+        following = []
         playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1; hasMore = false
         playlistSort = (playlist.kind == "local" || showingDownloads ? playlistSortDefaults.string(forKey: "playlist-view-order." + playlist.id) : nil)
             .flatMap(PlaylistSortOrder.init(rawValue:)) ?? .manual
@@ -475,7 +562,15 @@ struct BilibiliCredentialAccess {
     func download(_ tracks: [Track]) {
         downloads.add(tracks, quality: player.preferences.audioQuality ?? .aac)
     }
-    func selectHistoryDate(_ date: Date?) { guard !isRestoringLibrary else { return }; historyDate = date; historyEvents = []; tracks = []; loadSection() }
+    func selectHistoryDate(_ date: Date?) {
+        guard !isRestoringLibrary else { return }
+        if historyDate == nil && date != nil { rememberPage() }
+        if date == nil, historyDate != nil, previousPages.last?.section == section, previousPages.last?.date == nil {
+            goBack()
+            return
+        }
+        historyDate = date; historyEvents = []; tracks = []; loadSection()
+    }
     func createPlaylist(_ title: String, summary: String? = nil) {
         guard !isRestoringLibrary else { return }
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -507,7 +602,8 @@ struct BilibiliCredentialAccess {
             try database.deletePlaylist(playlist.id)
             deletedPlaylist = try database.deletedPlaylist()
             localPlaylists = try database.playlists()
-            if openedPlaylist?.id == playlist.id { navigate(.playlists) } else { loadSection() }
+            previousPages.removeAll { $0.playlist?.id == playlist.id }
+            if openedPlaylist?.id == playlist.id { enterSection(.playlists) } else { loadSection() }
         }
         catch { message = error.localizedDescription }
     }
@@ -528,21 +624,31 @@ struct BilibiliCredentialAccess {
     }
     func expandPages(_ track: Track) {
         guard !isRestoringLibrary else { return }
-        routeTask?.cancel(); busy = true
+        let token = UUID()
+        routeTask?.cancel(); routeID = token; busy = true
         let epoch = libraryEpoch
         routeTask = Task { [weak self] in
-            guard let self else { return }; defer { busy = false }
+            guard let self else { return }; defer { if routeID == token { busy = false } }
             do {
                 let result = try await api.pages(track); try Task.checkCancellation()
                 guard !isRestoringLibrary, libraryEpoch == epoch else { return }
                 var remembered = (try database.state([Track].self, key: "multipart")) ?? []
                 if !remembered.contains(where: { $0.bvid == track.bvid }) { remembered.append(track); try database.saveState(remembered, key: "multipart") }
+                guard routeID == token else { return }
+                busy = false
+                if expandedVideo?.bvid != track.bvid { rememberPage(anchor: track.id) }
+                expandedVideo = track
+                followedUploader = nil; following = []; page = 1
                 section = .multipart; openedPlaylist = nil; tracks = result; playlists = []; hasMore = false
-            } catch is CancellationError { } catch { message = error.localizedDescription }
+            } catch is CancellationError { } catch {
+                if routeID == token && !Task.isCancelled { message = error.localizedDescription }
+            }
         }
     }
     func openFollowing(_ person: FollowingProfile) {
         guard !isRestoringLibrary else { return }
+        rememberPage(anchor: String(person.id))
+        expandedVideo = nil
         followedUploader = person; openedPlaylist = nil; tracks = []; following = []; page = 1; loadSection()
     }
     func cancelLoginRetry() {
@@ -580,6 +686,9 @@ struct BilibiliCredentialAccess {
         player.stop()
         await api.setCookie("")
         activeCookie = ""
+        previousPages.removeAll(); returnAnchor = nil
+        routeTask?.cancel(); routeID = UUID(); busy = false
+        openedPlaylist = nil; expandedVideo = nil; followedUploader = nil; following = []
         profile = nil
         loginForCurrentSessionOnly = false
         tracks = []

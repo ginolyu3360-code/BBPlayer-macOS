@@ -5,6 +5,92 @@ import BBPlayerCore
 @testable import BBPlayerMac
 
 final class LibraryViewTests: XCTestCase {
+    @MainActor func testBackFromPartsRestoresFavoriteAndSearch() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SearchFixture.self]
+        let client = BilibiliClient(session: URLSession(configuration: config))
+        let sortSuite = "back-sort." + UUID().uuidString
+        let sortDefaults = try XCTUnwrap(UserDefaults(suiteName: sortSuite))
+        defer { sortDefaults.removePersistentDomain(forName: sortSuite) }
+        let model = try AppModel(dataRoot: root, bilibiliClient: client, playlistSortDefaults: sortDefaults)
+        defer { model.shutdown() }
+        model.profile = try await client.profile()
+        model.navigate(.favorites)
+        await settle(model)
+        let folder = try XCTUnwrap(model.playlists.first)
+        model.open(folder)
+        await settle(model)
+        let original = model.tracks
+        let song = try XCTUnwrap(original.last)
+        model.expandPages(song)
+        await settle(model)
+        XCTAssertEqual(model.backTitle, folder.title)
+        XCTAssertEqual(model.tracks.count, 2)
+        try render(model, name: "parts-back", size: CGSize(width: 900, height: 600))
+        model.loadSection()
+        await settle(model)
+        XCTAssertEqual(model.tracks.count, 2)
+        model.showPlayer = true
+        model.goBack()
+        XCTAssertFalse(model.showPlayer)
+        XCTAssertEqual(model.section, .multipart)
+        let suite = "back-navigation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: RootView(model: model).defaultAppStorage(defaults))
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.makeKeyAndOrderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        let point = host.convert(CGPoint(x: 305, y: host.isFlipped ? 80 : host.bounds.height - 80), to: nil)
+        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.openedPlaylist?.id, folder.id)
+        XCTAssertEqual(model.returnAnchor, song.id)
+        XCTAssertEqual(model.tracks, original)
+        XCTAssertFalse(model.busy)
+        model.goBack()
+        XCTAssertEqual(model.playlists, [folder])
+        XCTAssertNil(model.openedPlaylist)
+        model.query = "test"
+        model.submitSearch()
+        await settle(model)
+        model.expandPages(try XCTUnwrap(model.tracks.first))
+        await settle(model)
+        model.goBack()
+        XCTAssertEqual(model.section, .search)
+        XCTAssertEqual(model.submittedSearch, "test")
+        XCTAssertEqual(model.tracks.count, 1)
+        model.expandPages(song)
+        model.goBack()
+        await settle(model)
+        XCTAssertEqual(model.section, .favorites)
+        XCTAssertNil(model.expandedVideo)
+
+        let playlist = Playlist(title: "Local")
+        try model.database.savePlaylist(playlist, tracks: original)
+        model.openLocalPlaylist(playlist)
+        await settle(model)
+        model.playlistQuery = "现场"
+        model.setPlaylistSort(.titleAscending)
+        await settle(model)
+        model.expandPages(song)
+        await settle(model)
+        model.goBack()
+        XCTAssertEqual(model.playlistQuery, "现场")
+        XCTAssertEqual(model.playlistSort, .titleAscending)
+        XCTAssertEqual(model.tracks.map(\.id), [song.id])
+    }
+
     @MainActor func testDownloadProgressInNarrowRow() throws {
         _ = NSApplication.shared
         var job = DownloadJob(track: Track(bvid: "active", title: "Long download"))
@@ -552,6 +638,12 @@ private final class SearchFixture: URLProtocol {
         if let keyword { Self.lock.withLock { Self.keywords.append(keyword) } }
         let body: String
         switch keyword {
+        case nil where url.path.hasSuffix("/created/list-all"):
+            body = #"{"code":0,"data":{"list":[{"id":8,"title":"歌曲","media_count":2}]}}"#
+        case nil where url.path.hasSuffix("/resource/list"):
+            body = #"{"code":0,"data":{"medias":[{"bvid":"BV1111111111","title":"Track A"},{"bvid":"BV2222222222","title":"现场演出"}],"has_more":false}}"#
+        case nil where url.path.hasSuffix("/pagelist"):
+            body = #"{"code":0,"data":[{"cid":123,"part":"开场"},{"cid":124,"part":"第二首"}]}"#
         case nil where request.value(forHTTPHeaderField: "Cookie") == "fixture-unavailable":
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return

@@ -253,18 +253,25 @@ struct RootView: View {
     private var browser: some View {
         VStack(spacing: 0) {
             header
-            content
-                .id(BrowserRoute(section: model.section, playlistID: model.openedPlaylist?.id, uploaderID: model.followedUploader?.id))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScrollViewReader { proxy in
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task {
+                        guard let anchor = model.returnAnchor else { return }
+                        await Task.yield()
+                        if !Task.isCancelled { proxy.scrollTo(anchor) }
+                    }
+            }.id(model.browserID)
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                if model.openedPlaylist != nil || model.followedUploader != nil {
-                    Button { model.navigate(model.section) } label: { ToolIcon(symbol: "chevron.left") }
-                        .help("返回").accessibilityLabel("返回")
+                if let previous = model.backTitle {
+                    Button { model.goBack() } label: { ToolIcon(symbol: "chevron.left") }
+                        .help("返回「\(previous)」").accessibilityLabel("返回到" + previous)
+                        .keyboardShortcut("[", modifiers: .command)
                 }
                 if let playlist = model.displayedPlaylist {
                     let collapsed = collapsedCoverID == playlist.id && !model.displayedTracks.isEmpty
@@ -278,7 +285,7 @@ struct RootView: View {
                     }.frame(height: 32)
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: collapsed)
                 } else {
-                    Text(model.followedUploader?.name ?? model.section.title)
+                    Text(model.expandedVideo.map { "分 P · " + $0.title } ?? model.followedUploader?.name ?? model.section.title)
                         .font(.system(size: 25, weight: .semibold)).lineLimit(1)
                 }
                 Spacer()
@@ -336,9 +343,10 @@ struct RootView: View {
             }
             if model.openedPlaylist?.kind == "local" || model.showingDownloads {
                 HStack {
-                    MusicSearchField(placeholder: "筛选歌名或歌手", text: $model.playlistQuery)
-                        .frame(maxWidth: 360)
-                        .onChange(of: model.playlistQuery) { _, _ in model.loadSection() }
+                    MusicSearchField(placeholder: "筛选歌名或歌手", text: Binding(
+                        get: { model.playlistQuery },
+                        set: { model.playlistQuery = $0; model.loadSection() }
+                    )).frame(maxWidth: 360)
                     Spacer(minLength: 0)
                     Menu {
                         Picker("显示顺序", selection: Binding(get: { model.playlistSort }, set: model.setPlaylistSort)) {
@@ -457,7 +465,7 @@ struct RootView: View {
                         Text("\(playlist.count) 首歌曲").font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).id(playlist.id)
                 .contextMenu { if playlist.kind == "local" { playlistActions(playlist) } }
             }
         }
@@ -472,7 +480,7 @@ struct RootView: View {
                             Artwork(url: person.avatar, radius: 17).frame(width: 34, height: 34)
                             Text(person.name); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).id(String(person.id))
                 }
                 moreButton
             }.padding(20)
@@ -539,7 +547,8 @@ struct RootView: View {
     private var nowPlaying: some View {
         VStack(spacing: 0) {
             HStack {
-                Button { model.showPlayer = false } label: { Label("返回浏览", systemImage: "chevron.left") }
+                Button { model.goBack() } label: { Label("返回浏览", systemImage: "chevron.left") }
+                    .keyboardShortcut("[", modifiers: .command)
                     .buttonStyle(.borderless)
                 Spacer()
                 DanmakuControls().fixedSize()
@@ -579,7 +588,7 @@ struct RootView: View {
 
     private func navigate(_ section: LibrarySection) {
         model.showPlayer = false
-        if model.section != section || model.openedPlaylist != nil || model.followedUploader != nil {
+        if model.section != section || model.openedPlaylist != nil || model.followedUploader != nil || model.expandedVideo != nil {
             model.navigate(section)
         }
     }
@@ -608,10 +617,4 @@ struct RootView: View {
         renaming = nil
         model.showNewPlaylist = false
     }
-}
-
-private struct BrowserRoute: Hashable {
-    let section: LibrarySection
-    let playlistID: String?
-    let uploaderID: Int64?
 }

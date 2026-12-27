@@ -408,7 +408,7 @@ struct SelectableTrackList: View {
                         .onDisappear { onCoverVisible?(false) }
                 }
                 ForEach(tracks) { track in
-                    trackLabel(track).tag(track.id)
+                    trackLabel(track).tag(track.id).id(track.id)
                         .background { if track.id == tracks.first?.id { OverlayScroller() } }
                         .onAppear { if track.id == tracks.last?.id { onEnd?() } }
                 }
