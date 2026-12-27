@@ -182,6 +182,56 @@ export class SyncEngine {
 		})
 		return acknowledged
 	}
+	cloudSnapshot(peer: string) {
+		this.checkPaused()
+		return {
+			revision: this.revisions(),
+			confirmed: this.database
+				.getAllSync<{ id: string }>(
+					'SELECT id FROM (SELECT o.id, ROW_NUMBER() OVER (PARTITION BY o.actor ORDER BY o.sequence DESC) AS rank FROM sync_ack a JOIN sync_operation o ON o.id=a.operation_id WHERE a.peer=? AND o.applied=1) WHERE rank=1 ORDER BY id',
+					[peer],
+				)
+				.map((row) => row.id),
+			operations: this.outbox(peer, 200),
+		}
+	}
+	receiveCloudPage(
+		operations: SyncOperation[],
+		peer: string,
+		uploaded: string[],
+	): string[] {
+		this.checkPaused()
+		const ids = operations.map((op) => op.id)
+		this.database.withTransactionSync(() => {
+			if (new Set(ids).size !== ids.length) throw new Error('云同步响应无效')
+			for (const op of operations) {
+				if (
+					op.actor === this.actor &&
+					!this.database.getFirstSync<{ applied: number }>(
+						'SELECT applied FROM sync_operation WHERE id=?',
+						[op.id],
+					)?.applied
+				)
+					throw new Error('云同步身份冲突，本地资料保留')
+			}
+			if (operations.length) this.ingest(operations)
+			for (const id of [...ids, ...uploaded]) {
+				if (
+					this.database.getFirstSync<{ applied: number }>(
+						'SELECT applied FROM sync_operation WHERE id=?',
+						[id],
+					)?.applied !== 1
+				)
+					throw new Error('云同步前置记录不完整，本地资料保留，请检查迁移基线')
+				this.database.runSync(
+					'INSERT OR IGNORE INTO sync_ack(peer,operation_id) VALUES(?,?)',
+					[peer, id],
+				)
+			}
+		})
+		return ids
+	}
+
 	private ingest(
 		operations: SyncOperation[],
 		maximumOperations = 10_000,

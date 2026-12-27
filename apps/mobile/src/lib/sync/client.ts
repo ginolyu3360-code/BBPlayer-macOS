@@ -1,6 +1,10 @@
 import { Buffer } from 'buffer'
 
-import { discoverLANPeersAsync, requestLANSyncAsync } from '@bbplayer/native'
+import {
+	discoverLANPeersAsync,
+	requestLANSyncAsync,
+	requestCloudSyncAsync,
+} from '@bbplayer/native'
 import { Orpheus } from '@bbplayer/orpheus'
 import * as SecureStore from 'expo-secure-store'
 import * as SQLite from 'expo-sqlite'
@@ -10,7 +14,11 @@ import { createProtectionBackup } from '@/lib/backup/automatic'
 import { queryClient } from '@/lib/config/queryClient'
 import { expoDb, libraryRestoreGate, restoreDatabase } from '@/lib/db/db'
 
-import { LocalSyncRecorder, localRecorder } from './localRecording'
+import {
+	LocalSyncRecorder,
+	localRecorder,
+	rebaselineLocalSync,
+} from './localRecording'
 import type { SyncOperation } from './protocol'
 
 interface Offer {
@@ -21,6 +29,7 @@ interface Offer {
 	secret: string
 }
 interface Profile {
+	transport?: 'cloud'
 	version: 1
 	serverID: string
 	serverActor: string
@@ -39,6 +48,12 @@ interface Exchange {
 	remaining: boolean
 }
 export interface LANStatus {
+	cloud?: boolean
+	loadingProfile?: boolean
+	configurationProblem?: boolean
+	blocked?: boolean
+	endpoint?: string
+	serverID?: string
 	initializing: boolean
 	restartRequired: boolean
 	connected: boolean
@@ -125,7 +140,14 @@ export function parsePairingOffer(value: string): Offer {
 
 /** UI must explain and confirm Mac authority before invoking this operation. */
 export async function pairWithMac(value: string): Promise<void> {
-	if (running || initialGate) throw new Error('正在接收资料库，请先完成或取消')
+	if (
+		running ||
+		status.loadingProfile ||
+		status.configurationProblem ||
+		initialGate ||
+		profile?.transport === 'cloud'
+	)
+		throw new Error('请先断开云端连接或完成首次同步')
 	libraryRestoreGate.assertReady()
 	const offer = parsePairingOffer(value),
 		epoch = ++generation
@@ -134,6 +156,9 @@ export async function pairWithMac(value: string): Promise<void> {
 		saved = false
 	publish({ busy: true, initializing: true, message: '正在创建保护备份并配对' })
 	try {
+		const savedProfile = await SecureStore.getItemAsync(PROFILE_KEY)
+		if (savedProfile && !profile)
+			throw new Error('已有设备同步配置，请重启应用后断开再连接')
 		await createProtectionBackup()
 		let deviceID = await SecureStore.getItemAsync(DEVICE_KEY)
 		if (!deviceID || !uuid(deviceID)) {
@@ -230,10 +255,92 @@ export async function pairWithMac(value: string): Promise<void> {
 	await synchronizeLAN()
 }
 
+/** Cloud uses the existing local actor and a separately provisioned device token.
+ * Never reset the library or create a competing sync identity on connection.
+ */
+export async function connectCloud(
+	endpoint: string,
+	serverID: string,
+	token: string,
+): Promise<void> {
+	if (
+		running ||
+		status.loadingProfile ||
+		status.configurationProblem ||
+		profile ||
+		initialGate ||
+		status.restartRequired
+	)
+		throw new Error('请先断开当前设备同步')
+	libraryRestoreGate.assertReady()
+	const url = new URL(endpoint)
+	const recorder = localRecorder(expoDb)
+	if (
+		url.protocol !== 'https:' ||
+		!url.hostname ||
+		(url.port !== '' && Number(url.port) < 1) ||
+		url.username ||
+		url.password ||
+		url.search ||
+		url.hash ||
+		(url.pathname !== '/' && url.pathname !== '') ||
+		!uuid(serverID) ||
+		!recorder ||
+		!uuid(recorder.actor) ||
+		recorder.actor === serverID ||
+		!/^[A-Za-z0-9_-]{43,128}$/.test(token)
+	)
+		throw new Error('云同步配置无效或资料库同步已暂停')
+	const epoch = ++generation
+	running = true
+	publish({ busy: true })
+	try {
+		if (await SecureStore.getItemAsync(PROFILE_KEY))
+			throw new Error('已有设备同步配置，请重启应用后断开再连接')
+		await createProtectionBackup()
+		libraryRestoreGate.assertReady()
+		if (generation !== epoch || localRecorder(expoDb)?.actor !== recorder.actor)
+			throw new Error('同步身份已更新')
+		const next: Profile = {
+			version: 1,
+			transport: 'cloud',
+			serverID,
+			serverActor: serverID,
+			endpoint: url.origin,
+			pin: '',
+			token,
+			deviceID: recorder.actor,
+			actor: recorder.actor,
+		}
+		await SecureStore.setItemAsync(PROFILE_KEY, JSON.stringify(next))
+		profile = next
+		publish({
+			paired: true,
+			cloud: true,
+			blocked: false,
+			configurationProblem: false,
+			endpoint: next.endpoint,
+			serverID: next.serverID,
+			connected: false,
+			message: '等待云端同步',
+		})
+	} finally {
+		running = false
+		publish({ busy: false })
+	}
+	await synchronizeLAN()
+}
+
 async function exchange(peer: Profile, body: string): Promise<Exchange> {
 	const parse = (raw: string) => {
-		const result = JSON.parse(raw) as Exchange
+		let result: Exchange
+		try {
+			result = JSON.parse(raw) as Exchange
+		} catch {
+			throw new Error('同步响应无效')
+		}
 		if (
+			!result ||
 			result.version !== 1 ||
 			result.deviceID !== peer.serverID ||
 			result.actor !== peer.serverActor ||
@@ -243,9 +350,13 @@ async function exchange(peer: Profile, body: string): Promise<Exchange> {
 			result.acknowledged.length > 1000 ||
 			typeof result.remaining !== 'boolean'
 		)
-			throw new Error('Mac 同步基准已改变，请重新配对')
+			throw new Error('同步基准已改变，请重新配置')
 		return result
 	}
+	if (peer.transport === 'cloud')
+		return parse(
+			await requestCloudSyncAsync(peer.endpoint, peer.actor, peer.token, body),
+		)
 	try {
 		return parse(
 			await requestLANSyncAsync(
@@ -283,9 +394,11 @@ async function exchange(peer: Profile, body: string): Promise<Exchange> {
 	}
 }
 
-export async function synchronizeLAN(): Promise<void> {
+export async function synchronizeLAN(manual = true): Promise<void> {
 	if (
 		running ||
+		status.loadingProfile ||
+		(!manual && status.blocked) ||
 		status.restartRequired ||
 		!profile ||
 		AppState.currentState !== 'active'
@@ -295,32 +408,53 @@ export async function synchronizeLAN(): Promise<void> {
 		epoch = generation
 	const database = initialGate ? restoreDatabase : expoDb
 	running = true
-	publish({ busy: true })
+	publish({ busy: true, blocked: false })
 	try {
 		const recorder = localRecorder(database)
 		if (!recorder || recorder.actor !== peer.actor) {
 			publish({
 				connected: false,
-				message: '资料库已恢复或同步身份改变，请重新配对',
+				blocked: true,
+				message: '资料库已恢复或同步身份改变，请断开旧配置并确认本地基准',
 			})
 			return
 		}
 		let finished = false
-		for (let page = 0; page < 100; page++) {
+		const cloud = peer.transport === 'cloud'
+		const peerKey = cloud ? 'cloud:' + peer.serverID : peer.serverID
+		const ackKey = cloud
+			? 'transport-acks-cloud:' + peer.serverID
+			: 'transport-acks'
+		for (let page = 0; page < (cloud ? 4 : 100); page++) {
 			if (!initialGate) libraryRestoreGate.assertReady()
 			const pending = JSON.parse(
 				database.getFirstSync<{ value: string }>(
-					"SELECT value FROM sync_meta WHERE key='transport-acks'",
+					'SELECT value FROM sync_meta WHERE key=?',
+					[ackKey],
 				)?.value ?? '[]',
 			) as string[]
-			const candidates = initialGate
-				? []
-				: recorder.engine.outbox(peer.serverID, 200)
+			const snapshot = cloud
+				? recorder.engine.cloudSnapshot(peerKey)
+				: undefined
+			if (
+				snapshot &&
+				(Object.keys(snapshot.revision).length > 64 ||
+					snapshot.confirmed.length > 64)
+			)
+				throw new Error('云同步历史身份过多，请检查迁移基线')
+			const candidates =
+				snapshot?.operations ??
+				(initialGate ? [] : recorder.engine.outbox(peerKey, 200))
 			const outgoing: SyncOperation[] = []
 			let bytes = 0
 			for (const candidate of candidates) {
 				const size = Buffer.byteLength(JSON.stringify(candidate), 'utf8')
-				if (bytes + size > 12 * 1024 * 1024) break
+				if (
+					cloud
+						? outgoing.length > 0 && bytes + size > 128 * 1024
+						: bytes + size > 12 * 1024 * 1024
+				)
+					break
 				outgoing.push(candidate)
 				bytes += size
 			}
@@ -328,6 +462,13 @@ export async function synchronizeLAN(): Promise<void> {
 				peer,
 				JSON.stringify({
 					version: 1,
+					...(snapshot
+						? {
+								serverID: peer.serverID,
+								revision: snapshot.revision,
+								confirmed: snapshot.confirmed,
+							}
+						: {}),
 					deviceID: peer.deviceID,
 					operations: outgoing,
 					acknowledged: pending,
@@ -335,18 +476,36 @@ export async function synchronizeLAN(): Promise<void> {
 			)
 			if (generation !== epoch) return
 			if (!initialGate) libraryRestoreGate.assertReady()
-			const acknowledged = recorder.engine.receive(response.operations)
-			if (response.operations.length && !acknowledged.length)
-				throw new Error('同步仍缺少前置记录，请在 Mac 重新建立同步后配对')
-			recorder.engine.acknowledge(peer.serverID, response.acknowledged)
-			setMeta('transport-acks', JSON.stringify(acknowledged))
+			if (
+				cloud &&
+				(response.operations.length > 200 ||
+					response.acknowledged.length !== outgoing.length ||
+					new Set(response.acknowledged).size !==
+						response.acknowledged.length ||
+					response.acknowledged.some(
+						(id) => !outgoing.some((op) => op.id === id),
+					))
+			)
+				throw new Error('云同步响应无效')
+			const acknowledged = cloud
+				? recorder.engine.receiveCloudPage(
+						response.operations,
+						peerKey,
+						response.acknowledged,
+					)
+				: recorder.engine.receive(response.operations)
+			if (!cloud) {
+				if (response.operations.length && !acknowledged.length)
+					throw new Error('同步仍缺少前置记录，请在 Mac 重新建立同步后配对')
+				recorder.engine.acknowledge(peerKey, response.acknowledged)
+			}
+			setMeta(ackKey, JSON.stringify(acknowledged))
 			if (response.operations.length && !initialGate)
 				void queryClient.invalidateQueries({ queryKey: ['db'] })
 			if (
 				!response.remaining &&
 				response.operations.length === 0 &&
-				(initialGate ||
-					recorder.engine.outbox(peer.serverID, 1).length === 0) &&
+				(initialGate || recorder.engine.outbox(peerKey, 1).length === 0) &&
 				acknowledged.length === 0
 			) {
 				setMeta('accept-mac-baseline', 'false')
@@ -371,22 +530,37 @@ export async function synchronizeLAN(): Promise<void> {
 					: '仍在接收资料，下一轮将继续',
 			})
 			if (!finished && AppState.currentState === 'active')
-				debounce = setTimeout(() => void synchronizeLAN(), 2000)
+				debounce = setTimeout(() => void synchronizeLAN(false), 2000)
 		}
 	} catch (error) {
 		if (generation !== epoch) return
 		const text = String(error)
+		const cloud = peer.transport === 'cloud'
+		const blocked =
+			cloud &&
+			/\b(400|401|409)\b|certificate|SSL|基准|身份|前置记录|响应无效|资料恢复/i.test(
+				text,
+			)
 		publish({
 			connected: false,
+			blocked,
 			message: /certificate|SSL/i.test(text)
-				? '设备证书已改变，请在两端重新配对'
-				: /401/.test(text)
-					? '配对已撤销或失效，请重新配对'
-					: text.includes('同步') ||
-						  text.includes('恢复') ||
-						  text.includes('基准')
-						? text
-						: '暂时无法连接 Mac，请确认两台设备在同一局域网',
+				? cloud
+					? '云端 HTTPS 证书校验失败，请检查服务器证书和地址后手动重试'
+					: '设备证书已改变，请在两端重新配对'
+				: /409/.test(text) && peer.transport === 'cloud'
+					? '同步身份或前置记录冲突；本地资料保留，请检查迁移基线'
+					: /401/.test(text)
+						? cloud
+							? '云端访问令牌已撤销或失效，请断开配置并联系管理员'
+							: '配对已撤销或失效，请重新配对'
+						: text.includes('同步') ||
+							  text.includes('恢复') ||
+							  text.includes('基准')
+							? text
+							: peer.transport === 'cloud'
+								? '暂时无法连接云同步服务，本地资料保留'
+								: '暂时无法连接 Mac，请确认两台设备在同一局域网',
 		})
 	} finally {
 		running = false
@@ -394,7 +568,7 @@ export async function synchronizeLAN(): Promise<void> {
 	}
 }
 export async function disconnectLAN(): Promise<void> {
-	if (running || status.restartRequired) return
+	if (running || status.loadingProfile || status.restartRequired) return
 	running = true
 	generation++
 	const previous = profile
@@ -414,10 +588,15 @@ export async function disconnectLAN(): Promise<void> {
 		}
 		publish({
 			paired: false,
+			cloud: false,
+			blocked: false,
+			configurationProblem: false,
+			endpoint: undefined,
+			serverID: undefined,
 			connected: false,
 			...(status.restartRequired ? {} : { message: '已断开配对' }),
 		})
-		if (previous)
+		if (previous && previous.transport !== 'cloud')
 			try {
 				await requestLANSyncAsync(
 					previous.endpoint,
@@ -434,26 +613,97 @@ export async function disconnectLAN(): Promise<void> {
 		publish({ busy: false })
 	}
 }
+/** Rebuild only after explicit user confirmation, when no old connection is stored. */
+export async function rebuildLocalSyncIdentity(): Promise<void> {
+	if (
+		running ||
+		status.loadingProfile ||
+		status.paired ||
+		profile ||
+		initialGate ||
+		status.restartRequired
+	)
+		throw new Error('请先断开旧设备同步配置并完成重启')
+	libraryRestoreGate.assertReady()
+	if (localRecorder(expoDb)) throw new Error('当前已有同步身份，不需要重新建立')
+	running = true
+	publish({ busy: true })
+	try {
+		if (await SecureStore.getItemAsync(PROFILE_KEY))
+			throw new Error('请先清除旧同步配置')
+		await createProtectionBackup()
+		libraryRestoreGate.assertReady()
+		rebaselineLocalSync(expoDb)
+		publish({
+			blocked: false,
+			message: '已建立新的本地同步身份；旧云端资料库需要管理员协调迁移',
+		})
+	} finally {
+		running = false
+		publish({ busy: false })
+	}
+}
 export function startLANScheduler(): () => void {
 	let stopped = false
 	const loadedGeneration = generation
+	publish({ loadingProfile: true })
 	void SecureStore.getItemAsync(PROFILE_KEY)
 		.then(async (raw) => {
-			if (stopped || loadedGeneration !== generation || !raw) return
+			if (stopped || loadedGeneration !== generation) return
+			if (!raw) {
+				publish({ loadingProfile: false })
+				return
+			}
 			const candidate = JSON.parse(raw) as Profile
 			if (
+				!candidate ||
+				typeof candidate !== 'object' ||
 				candidate.version !== 1 ||
+				typeof candidate.endpoint !== 'string' ||
+				typeof candidate.token !== 'string' ||
+				typeof candidate.pin !== 'string' ||
+				(candidate.transport !== undefined &&
+					candidate.transport !== 'cloud') ||
 				!uuid(candidate.serverID) ||
 				!uuid(candidate.deviceID) ||
 				!uuid(candidate.actor) ||
-				!uuid(candidate.serverActor)
+				!uuid(candidate.serverActor) ||
+				(candidate.transport === 'cloud' &&
+					(candidate.actor !== candidate.deviceID ||
+						candidate.serverActor !== candidate.serverID ||
+						candidate.actor === candidate.serverID ||
+						!/^[A-Za-z0-9_-]{43,128}$/.test(candidate.token)))
 			)
 				throw new Error('Invalid paired device')
+			if (candidate.transport === 'cloud') {
+				const url = new URL(candidate.endpoint)
+				if (
+					url.protocol !== 'https:' ||
+					!url.hostname ||
+					url.username ||
+					url.password ||
+					url.search ||
+					url.hash ||
+					(url.pathname !== '/' && url.pathname !== '') ||
+					(url.port !== '' && Number(url.port) < 1)
+				)
+					throw new Error('Invalid cloud endpoint')
+			} else if (
+				!/^https:\/\/(?:[\d.]+|\[[0-9a-fA-F:]+\]):\d{1,5}$/.test(
+					candidate.endpoint,
+				) ||
+				!/^[a-f0-9]{64}$/.test(candidate.pin) ||
+				!/^[A-Za-z0-9_-]{43}$/.test(candidate.token)
+			) {
+				throw new Error('Invalid LAN profile')
+			}
 			if (
 				expoDb.getFirstSync<{ value: string }>(
 					"SELECT value FROM sync_meta WHERE key='accept-mac-baseline'",
 				)?.value === 'true'
 			) {
+				if (candidate.transport === 'cloud')
+					throw new Error('Invalid cloud migration state')
 				running = true
 				publish({
 					initializing: true,
@@ -469,21 +719,37 @@ export function startLANScheduler(): () => void {
 					publish({ busy: false })
 				}
 			}
+			if (stopped || loadedGeneration !== generation) return
 			profile = candidate
-			publish({ paired: true, message: '等待 Mac 连接' })
-			void synchronizeLAN()
-		})
-		.catch(() =>
 			publish({
+				loadingProfile: false,
+				configurationProblem: false,
+				blocked: false,
+				endpoint: candidate.endpoint,
+				serverID: candidate.serverID,
+				paired: true,
+				cloud: candidate.transport === 'cloud',
+				message:
+					candidate.transport === 'cloud' ? '等待云端同步' : '等待 Mac 连接',
+			})
+			void synchronizeLAN(false)
+		})
+		.catch(() => {
+			if (stopped || loadedGeneration !== generation) return
+			publish({
+				loadingProfile: false,
+				configurationProblem: true,
+				paired: true,
+				blocked: true,
 				initializing: false,
 				connected: false,
-				message: '无法读取设备配对，请重新配对',
-			}),
-		)
+				message: '无法读取设备同步配置，请先清除保存的配置，再重新连接',
+			})
+		})
 	const request = () => {
 		if (running || AppState.currentState !== 'active') return
 		if (debounce) clearTimeout(debounce)
-		debounce = setTimeout(() => void synchronizeLAN(), 2000)
+		debounce = setTimeout(() => void synchronizeLAN(false), 2000)
 	}
 	const changes = SQLite.addDatabaseChangeListener((event) => {
 		if (
@@ -499,12 +765,13 @@ export function startLANScheduler(): () => void {
 			request()
 	})
 	const state = AppState.addEventListener('change', (value) => {
-		if (value === 'active') void synchronizeLAN()
+		if (value === 'active') void synchronizeLAN(false)
 		else if (debounce) clearTimeout(debounce)
 	})
-	const timer = setInterval(() => void synchronizeLAN(), 30_000)
+	const timer = setInterval(() => void synchronizeLAN(false), 30_000)
 	return () => {
 		stopped = true
+		if (status.loadingProfile) publish({ loadingProfile: false })
 		changes.remove()
 		state.remove()
 		clearInterval(timer)

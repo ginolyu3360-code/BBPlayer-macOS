@@ -259,7 +259,7 @@ export function rebaselineLocalSync(
 		])
 			db.runSync(`DELETE FROM ${table}`)
 		db.runSync(
-			"DELETE FROM sync_meta WHERE key='paused' OR key LIKE 'sync-projection:%'",
+			"DELETE FROM sync_meta WHERE key IN ('paused','transport-acks','accept-mac-baseline') OR key LIKE 'sync-projection:%' OR key LIKE 'transport-acks-cloud:%'",
 		)
 		const actor = makeID().toUpperCase()
 		db.runSync(

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { readFileSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { stripTypeScriptTypes, createRequire } from 'node:module'
+import { dirname, basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import vm from 'node:vm'
@@ -46,16 +48,19 @@ const seed = JSON.parse(
 		'utf8',
 	),
 )
-function fixture() {
-	const db = new DatabaseSync(':memory:', {
+function fixture(path = ':memory:') {
+	const fresh = path === ':memory:' || !existsSync(path)
+	const db = new DatabaseSync(path, {
 		enableDoubleQuotedStringLiterals: true,
 	})
-	const dir = new URL('../drizzle/', import.meta.url)
-	for (const name of readdirSync(dir)
-		.filter((filename) => /^\d+.*\.sql$/.test(filename))
-		.sort())
-		db.exec(readFileSync(new URL(name, dir), 'utf8'))
-	db.exec('ALTER TABLE playlist_tracks DROP COLUMN [order]')
+	if (fresh) {
+		const dir = new URL('../drizzle/', import.meta.url)
+		for (const name of readdirSync(dir)
+			.filter((filename) => /^\d+.*\.sql$/.test(filename))
+			.sort())
+			db.exec(readFileSync(new URL(name, dir), 'utf8'))
+		db.exec('ALTER TABLE playlist_tracks DROP COLUMN [order]')
+	}
 	const api = {
 		getAllSync: (sql, args = []) => db.prepare(sql).all(...args),
 		getFirstSync: (sql, args = []) => db.prepare(sql).get(...args),
@@ -74,7 +79,11 @@ function fixture() {
 			}
 		},
 	}
-	let counter = 500
+	let counter =
+		500 +
+		(db
+			.prepare('SELECT sequence FROM sync_revision WHERE actor=?')
+			.get('00000000-0000-0000-0000-000000000002')?.sequence ?? 0)
 	const engine = new engineModule.SyncEngine(
 		api,
 		'00000000-0000-0000-0000-000000000002',
@@ -82,7 +91,7 @@ function fixture() {
 		(heads, historicalSources, historicalOrders) =>
 			projectSyncLibrary(api, heads, historicalSources, historicalOrders),
 	)
-	return { db, engine }
+	return { db, engine, api }
 }
 void test('Swift seed projects real Android tables without splitting default source identity, and retains local audio on remote deletion', () => {
 	const h = fixture()
@@ -225,3 +234,171 @@ void test('remote source replacement preserves old source history and stable son
 		h.db.close()
 	}
 })
+
+// Invoked by the Swift integration test; normal Node suites never open this fixture.
+void test(
+	'cross-client Go handler peer',
+	{ skip: !process.env.BBPLAYER_TEST_BRIDGE_DB },
+	async () => {
+		const {
+			BBPLAYER_TEST_BRIDGE_DB: serverDB,
+			BBPLAYER_TEST_BRIDGE_BIN: bridge,
+			BBPLAYER_TEST_MOBILE_DB: mobileDB,
+			BBPLAYER_TEST_PHASE: phase,
+		} = process.env
+		assert.ok(serverDB && bridge && mobileDB && phase)
+		assert.equal(dirname(mobileDB), dirname(serverDB))
+		assert.equal(basename(mobileDB), 'mobile.sqlite')
+		assert.equal(
+			readFileSync(join(dirname(serverDB), '.bbplayer-cloud-fixture'), 'utf8'),
+			'bbplayer-cloud-integration-v1',
+		)
+		const { db, engine, api } = fixture(mobileDB)
+		const actor = '00000000-0000-0000-0000-000000000002'
+		const realm = '00000000-0000-0000-0000-000000000099'
+		const entity = seed.operations[1].entity
+		const peer = 'cloud:' + realm
+		const stored = new Map()
+		const deps = {
+			'@bbplayer/native': {
+				requestCloudSyncAsync: async (origin, device, token, payload) => {
+					assert.equal(origin, 'https://example.invalid')
+					assert.equal(token, 'b'.repeat(43))
+					assert.equal(device, actor)
+					const result = execFileSync(
+						bridge,
+						['-test.run=^TestLocalCloudBridge$'],
+						{
+							input: payload,
+							encoding: 'utf8',
+							maxBuffer: 3 * 1024 * 1024,
+							env: { ...process.env, BBPLAYER_TEST_BRIDGE_ACTOR: actor },
+						},
+					)
+					const line = result
+						.split('\n')
+						.find((x) => x.startsWith('BBPLAYER_RESPONSE='))
+					assert.ok(line)
+					const { status, body } = JSON.parse(
+						line.slice('BBPLAYER_RESPONSE='.length),
+					)
+					if (status !== 200) throw new Error(String(status))
+					return JSON.stringify(body)
+				},
+			},
+			'@bbplayer/orpheus': { Orpheus: {} },
+			buffer: { Buffer },
+			'expo-secure-store': {
+				getItemAsync: async (key) => stored.get(key),
+				setItemAsync: async (key, value) => {
+					stored.set(key, value)
+				},
+			},
+			'expo-sqlite': {},
+			'react-native': { AppState: { currentState: 'active' } },
+			'@/lib/backup/automatic': { createProtectionBackup: async () => {} },
+			'@/lib/config/queryClient': {
+				queryClient: { invalidateQueries: async () => {} },
+			},
+			'@/lib/db/db': {
+				expoDb: api,
+				restoreDatabase: api,
+				libraryRestoreGate: { assertReady() {} },
+			},
+			'./localRecording': { localRecorder: () => ({ actor, engine }) },
+		}
+		const client = stripTypeScriptTypes(
+			readFileSync(
+				new URL('../src/lib/sync/client.ts', import.meta.url),
+				'utf8',
+			),
+		)
+			.replace(/^import[\s\S]*?from ['"]([^'"]+)['"];?$/gm, (line, id) => {
+				const clause = line.match(/^import\s+([\s\S]*?)\s+from /)[1]
+				return clause.startsWith('* as ')
+					? `const ${clause.slice(5)} = deps[${JSON.stringify(id)}]`
+					: `const ${clause} = deps[${JSON.stringify(id)}]`
+			})
+			.replace(/^export /gm, '')
+		const transport = new vm.Script(
+			client + ';({connectCloud,synchronizeLAN,getLANStatus})',
+		).runInNewContext({ deps, URL, setTimeout, clearTimeout })
+		const conflict = () =>
+			engine.conflicts().find((c) => c.entity === entity && c.field === 'title')
+		const title = () => db.prepare('SELECT title FROM playlists').get()?.title
+		try {
+			if (phase === 'rollback')
+				engine.record(entity, 'title', {
+					text: 'Android pending after rollback',
+				})
+			const before = engine.cloudSnapshot(peer)
+			await transport.connectCloud(
+				'https://example.invalid',
+				realm,
+				'b'.repeat(43),
+			)
+			if (phase === 'rollback') {
+				assert.equal(transport.getLANStatus().connected, false)
+				assert.match(transport.getLANStatus().message, /冲突/)
+				assert.equal(
+					JSON.stringify(engine.cloudSnapshot(peer)),
+					JSON.stringify(before),
+				)
+				return
+			}
+			assert.equal(
+				transport.getLANStatus().connected,
+				true,
+				transport.getLANStatus().message,
+			)
+			if (phase === 'prepare') {
+				assert.equal(title(), 'Fixture playlist')
+				assert.equal(
+					db.prepare('SELECT COUNT(*) AS n FROM playlist_tracks').get().n,
+					1,
+				)
+				assert.equal(
+					JSON.parse(db.prepare('SELECT payload FROM sync_lyric').get().payload)
+						.lines[0].text.length,
+					140 * 1024,
+				)
+				db.exec(
+					"INSERT INTO tracks(id,unique_key,title,source) VALUES(99,'local::fixture','Local only','local'); INSERT INTO local_metadata VALUES(99,'content://fixture');",
+				)
+				engine.record(entity, 'title', { text: 'Android offline edit' })
+			} else if (phase === 'upload' || phase === 'resolve') {
+				const live = conflict()
+				assert.ok(live)
+				assert.equal(live.variants.length, 2)
+				if (phase === 'upload') {
+					assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+					return
+				}
+				const chosen = live.variants.find(
+					(v) => v.value.text === 'Android offline edit',
+				)
+				assert.ok(chosen)
+				engine.resolveConflict(live, chosen.id)
+				await transport.synchronizeLAN()
+				assert.equal(transport.getLANStatus().connected, true)
+				assert.equal(conflict(), undefined)
+				assert.equal(title(), 'Android offline edit')
+				assert.equal(engine.outbox(peer).length, 0)
+			} else if (phase === 'recover') {
+				assert.equal(title(), 'Android pending after rollback')
+				assert.equal(engine.outbox(peer).length, 0)
+				assert.equal(
+					db
+						.prepare('SELECT local_path FROM local_metadata WHERE track_id=99')
+						.get().local_path,
+					'content://fixture',
+				)
+			} else {
+				assert.fail('unknown phase')
+			}
+			assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+		} finally {
+			db.close()
+		}
+	},
+)

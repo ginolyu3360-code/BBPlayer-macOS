@@ -204,3 +204,42 @@ void test('a one-operation page sends causal predecessors before a lexically ear
 		h.db.close()
 	}
 })
+
+void test('cloud page and upload acknowledgements roll back together on incomplete dependency or local actor injection', () => {
+	const h = fixture()
+	try {
+		const local = h.engine.record('playlist:test', 'title', { text: 'Local' })
+		const peer = 'cloud:fixture'
+		const first = seed.operations[0]
+		const blocked = {
+			...seed.operations[1],
+			context: { [actorA]: 1, [actorB]: 2 },
+		}
+		assert.throws(
+			() => h.engine.receiveCloudPage([first, blocked], peer, [local.id]),
+			/前置/,
+		)
+		assert.equal(h.engine.exportSeed().operations.length, 1)
+		assert.equal(h.engine.outbox(peer).length, 1)
+		assert.equal(h.engine.cloudSnapshot(peer).confirmed.length, 0)
+		const future = {
+			...local,
+			id: '00000000-0000-0000-0000-000000000999',
+			sequence: 2,
+			context: { [actorB]: 1 },
+		}
+		assert.throws(
+			() => h.engine.receiveCloudPage([future], peer, [local.id]),
+			/身份/,
+		)
+		assert.throws(
+			() => h.engine.receiveCloudPage([first, first], peer, [local.id]),
+			/响应/,
+		)
+		h.engine.receiveCloudPage([first], peer, [local.id])
+		assert.equal(h.engine.outbox(peer).length, 0)
+		assert.equal(h.engine.cloudSnapshot(peer).confirmed.length, 2)
+	} finally {
+		h.db.close()
+	}
+})

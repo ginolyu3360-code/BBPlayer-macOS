@@ -15,10 +15,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Button from '@/components/common/Button'
 import { alert } from '@/components/modals/AlertModal'
 import { queryClient } from '@/lib/config/queryClient'
-import { expoDb } from '@/lib/db/db'
+import { expoDb, libraryRestoreGate } from '@/lib/db/db'
 import {
+	connectCloud,
 	disconnectLAN,
 	getLANStatus,
+	rebuildLocalSyncIdentity,
 	pairWithMac,
 	subscribeLANStatus,
 	synchronizeLAN,
@@ -58,15 +60,32 @@ export default function LANSyncSettings() {
 		[discovering, setDiscovering] = useState(false),
 		[found, setFound] = useState<{ name: string; endpoint: string }[]>([])
 	const [conflicts, setConflicts] = useState<SyncConflict[]>([])
-	const refresh = useCallback(
-		() =>
+	const [cloudEndpoint, setCloudEndpoint] = useState('')
+	const [cloudRealm, setCloudRealm] = useState('')
+	const [cloudToken, setCloudToken] = useState('')
+	const unavailable = status.initializing || status.restartRequired
+	let actorID = '',
+		ready = false
+	if (!unavailable) {
+		try {
+			libraryRestoreGate.assertReady()
+			actorID = localRecorder(expoDb)?.actor ?? ''
+			ready = true
+		} catch {
+			// A restore may have closed the database before the status updates.
+		}
+	}
+	const refresh = useCallback(() => {
+		try {
 			setConflicts(
-				status.initializing || status.restartRequired
-					? []
-					: (localRecorder(expoDb)?.engine.conflicts() ?? []),
-			),
-		[status.initializing, status.restartRequired],
-	)
+				unavailable ? [] : (localRecorder(expoDb)?.engine.conflicts() ?? []),
+			)
+		} catch {
+			setConflicts([])
+		}
+	}, [unavailable])
+	const configurationLocked =
+		status.busy || status.loadingProfile || status.restartRequired
 	useEffect(() => {
 		if (params.pair)
 			setPairing('bbplayer-personal://settings/lan-sync?pair=' + params.pair)
@@ -107,7 +126,7 @@ export default function LANSyncSettings() {
 			localRecorder(expoDb)?.engine.resolveConflict(conflict, variant.id)
 			refresh()
 			void queryClient.invalidateQueries({ queryKey: ['db'] })
-			void synchronizeLAN()
+			void synchronizeLAN(false)
 		} catch {
 			toast.error('冲突内容可能已更新，请刷新后重新选择')
 		}
@@ -126,27 +145,45 @@ export default function LANSyncSettings() {
 				}}
 			>
 				<Text>
-					仅在局域网同步网络歌单、应用内喜欢和手动歌词。原始音频、下载、历史、进度、设置和登录信息不发送到另一台设备。
+					支持局域网或独立云端同步网络歌单、应用内喜欢和手动歌词。原始音频、下载、历史、进度、设置和登录信息不发送到另一台设备。
 				</Text>
 				<Card>
 					<Card.Content>
-						<Text variant='titleMedium'>{status.message}</Text>
+						<Text variant='titleMedium'>
+							{status.loadingProfile ? '正在读取同步配置' : status.message}
+						</Text>
+						{status.cloud && (
+							<Text>
+								云端 · {status.endpoint} · {status.serverID}
+							</Text>
+						)}
+						{status.blocked && !status.configurationProblem && (
+							<Text>自动同步已暂停；修正问题后手动重试。</Text>
+						)}
 					</Card.Content>
 					<Card.Actions>
 						<Button
-							disabled={status.busy || !status.paired}
+							disabled={
+								configurationLocked ||
+								!status.paired ||
+								status.configurationProblem
+							}
 							loading={status.busy}
 							onPress={() => void synchronizeLAN()}
 						>
-							立即同步
+							{status.blocked ? '手动重试' : '立即同步'}
 						</Button>
 						{status.paired && (
 							<Button
-								disabled={status.busy}
+								disabled={configurationLocked}
 								onPress={() =>
 									alert(
-										'断开设备配对？',
-										'手机会停止连接。Mac 离线时，请在 Mac 上也撤销该设备的连接权限。',
+										'清除设备同步配置？',
+										status.configurationProblem
+											? '仅清除本机配置，不删除资料；服务端授权需另行撤销。'
+											: status.cloud
+												? '手机会停止连接；在服务器配置中撤销该设备令牌后，服务端访问也会停止。'
+												: '手机会停止连接。Mac 离线时，请在 Mac 上也撤销该设备的连接权限。',
 										[
 											{ text: '取消' },
 											{
@@ -160,7 +197,7 @@ export default function LANSyncSettings() {
 									)
 								}
 							>
-								断开配对
+								{status.configurationProblem ? '清除旧配置' : '断开配对'}
 							</Button>
 						)}
 					</Card.Actions>
@@ -178,19 +215,30 @@ export default function LANSyncSettings() {
 					multiline
 					autoCapitalize='none'
 					autoCorrect={false}
-					disabled={status.busy}
+					disabled={configurationLocked}
 				/>
 				<Button
 					mode='contained'
 					onPress={connect}
-					disabled={!pairing.trim() || status.busy}
+					disabled={
+						!pairing.trim() ||
+						configurationLocked ||
+						status.cloud ||
+						status.configurationProblem ||
+						!ready
+					}
 				>
 					确认基准并配对
 				</Button>
 				<Button
 					mode='outlined'
 					loading={discovering}
-					disabled={discovering}
+					disabled={
+						discovering ||
+						configurationLocked ||
+						status.cloud ||
+						status.configurationProblem
+					}
 					onPress={() => void discover()}
 				>
 					查找同一网络中的 Mac
@@ -205,6 +253,85 @@ export default function LANSyncSettings() {
 				{found.length > 0 && (
 					<Text>发现的地址仅供参考，仍需通过 Mac 配对码验证身份。</Text>
 				)}
+				<Text variant='titleMedium'>云端同步</Text>
+				<Text>
+					先断开局域网连接。使用服务器管理员配置的地址、资料库 ID
+					和此设备专用令牌。连接前备份，不替换本地资料库；遇到身份冲突会停止。
+				</Text>
+				<Text selectable>设备同步身份：{actorID || '同步已暂停'}</Text>
+				{ready && !actorID && !status.paired && !status.loadingProfile && (
+					<Button
+						mode='outlined'
+						disabled={configurationLocked}
+						onPress={() =>
+							alert(
+								'重新建立本地同步身份？',
+								'先备份，再以当前本地资料建立新的同步身份。不要直接复用旧云端资料库，需由管理员协调迁移。',
+								[
+									{ text: '取消' },
+									{
+										text: '备份并建立',
+										onPress: () =>
+											void rebuildLocalSyncIdentity().catch(() =>
+												toast.error('未能建立同步身份，请检查备份和资料库状态'),
+											),
+									},
+								],
+							)
+						}
+					>
+						重新建立本地同步身份
+					</Button>
+				)}
+				<TextInput
+					label='HTTPS 服务器地址'
+					value={cloudEndpoint}
+					onChangeText={setCloudEndpoint}
+					autoCapitalize='none'
+					autoCorrect={false}
+					disabled={status.paired || configurationLocked}
+				/>
+				<TextInput
+					label='服务器资料库 ID'
+					value={cloudRealm}
+					onChangeText={setCloudRealm}
+					autoCapitalize='none'
+					autoCorrect={false}
+					disabled={status.paired || configurationLocked}
+				/>
+				<TextInput
+					label='设备访问令牌'
+					value={cloudToken}
+					onChangeText={setCloudToken}
+					secureTextEntry
+					autoCapitalize='none'
+					autoCorrect={false}
+					disabled={status.paired || configurationLocked}
+				/>
+				<Button
+					mode='contained'
+					disabled={
+						status.paired ||
+						configurationLocked ||
+						!actorID ||
+						!cloudEndpoint.trim() ||
+						!cloudRealm.trim() ||
+						!cloudToken
+					}
+					onPress={() =>
+						void connectCloud(
+							cloudEndpoint.trim(),
+							cloudRealm.trim(),
+							cloudToken,
+						)
+							.then(() => setCloudToken(''))
+							.catch(() =>
+								toast.error('云同步连接配置或备份失败，请检查输入和资料库状态'),
+							)
+					}
+				>
+					备份并连接云端
+				</Button>
 				{conflicts.length > 0 && (
 					<Text variant='titleMedium'>需要选择的修改</Text>
 				)}
@@ -240,7 +367,7 @@ export default function LANSyncSettings() {
 									)}
 									<Button
 										mode='outlined'
-										disabled={status.busy}
+										disabled={configurationLocked}
 										onPress={() => resolve(conflict, variant)}
 									>
 										采用此版本

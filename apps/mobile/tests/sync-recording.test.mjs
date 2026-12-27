@@ -199,7 +199,18 @@ void test('actor persists, paused local edits do not dispatch, and explicit reba
 		)
 		unwrap(await h.playlists.addManyTracksToLocalPlaylist(playlist.id, [1, 3]))
 		assert.throws(() => h.recorder.engine.exportSeed())
+		h.db.exec(
+			"INSERT INTO sync_meta(key,value) VALUES('transport-acks','[]'),('transport-acks-cloud:old-realm','[]'),('accept-mac-baseline','true')",
+		)
 		const next = h.rebaselineLocalSync(h.raw)
+		assert.equal(
+			h.db
+				.prepare(
+					"SELECT COUNT(*) AS n FROM sync_meta WHERE key LIKE 'transport-acks%' OR key='accept-mac-baseline'",
+				)
+				.get().n,
+			0,
+		)
 		assert.notEqual(next.actor, h.recorder.actor)
 		assert.throws(() => h.recorder.engine.exportSeed())
 		peer.recorder.engine.applySeed(next.engine.exportSeed())
