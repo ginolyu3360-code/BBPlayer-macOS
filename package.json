@@ -15,6 +15,7 @@
 		"lint:fix": "oxlint --type-aware --fix",
 		"postinstall": "lefthook install",
 		"publish:update": "pnpm --filter @bbplayer/update-publisher start",
+		"release:personal": "python3 scripts/release-personal.py",
 		"type-check": "tsgo --build --noEmit"
 	},
 	"devDependencies": {

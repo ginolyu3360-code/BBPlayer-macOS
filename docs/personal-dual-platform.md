@@ -81,6 +81,16 @@ Physical pairing twice, hotspot/proxy combinations, hardware media controls, dec
 
 Mac and Android personal builds check the latest stable release when opened. Android offers the existing system install confirmation for a newer build number. Mac offers download, remind later, and skip, then asks for a restart after verification. The user can disable automatic Mac checks in Settings.
 
+Run the one-command release from a clean local `main` synchronized with the personal GitHub repository:
+
+```sh
+pnpm release:personal 0.0.4
+```
+
+Use the Mac with the existing Mac signing identity, Sparkle account `bbplayer-release`, Android personal signing configuration, Android SDK, Java 17 and authenticated GitHub CLI. The command increments each build number from the latest stable release, uses the requested display version for both packages and drafts release notes from the intervening commits. It verifies the previous signing identities, uploads the two packages and update files to a draft, compares all four uploaded files with the locally verified files, publishes that draft as Latest, then checks the public update endpoints. Source files keep their fallback display versions. The release tag points to the current published `main` commit.
+
+Add `--dry-run` to build and verify locally. If an upload fails, rerun the same version from the same commit to resume its matching draft. The command prints the local output directory.
+
 For a Mac build with updates enabled, use the persistent application signing identity and set `BBPLAYER_MAC_UPDATE_PUBLIC_KEY` to the public key printed by Sparkle's `generate_keys -p`. Set `BBPLAYER_MAC_VERSION` (for example `0.2.0`) and a strictly increasing `BBPLAYER_MAC_BUILD`. Run `apps/macos/scripts/build-app.sh release`. Create the Sparkle key once using the official `generate_keys` tool and retain it in the local Keychain.
 
 Use `python3 apps/macos/scripts/prepare-update-release.py --help` to prepare the two install packages and their update manifests from a signed Mac app and the matching personal APK. The helper reads the APK metadata with `apkanalyzer` and signs the Mac archive with the matching Sparkle key. The package and manifests belong in the same stable release under the selected tag.
