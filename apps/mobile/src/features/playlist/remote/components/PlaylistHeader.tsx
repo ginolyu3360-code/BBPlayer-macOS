@@ -51,6 +51,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	...props
 }: PlaylistHeaderProps) {
 	const router = useRouter()
+	const [expanded, setExpanded] = useState(false)
 	const [showFullTitle, setShowFullTitle] = useState(false)
 	if (!title) return null
 
@@ -140,12 +141,20 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 				)}
 			</View>
 
-			<Text
-				variant='bodyMedium'
-				style={[styles.description, !!description && styles.descriptionMargin]}
-			>
-				{description ?? ''}
-			</Text>
+			{!!description && (
+				<Text
+					numberOfLines={expanded ? undefined : 3}
+					onPress={() => setExpanded(!expanded)}
+					accessibilityHint={expanded ? '收起简介' : '展开简介'}
+					variant='bodyMedium'
+					style={[
+						styles.description,
+						!!description && styles.descriptionMargin,
+					]}
+				>
+					{description ?? ''}
+				</Text>
+			)}
 
 			<Divider />
 		</View>

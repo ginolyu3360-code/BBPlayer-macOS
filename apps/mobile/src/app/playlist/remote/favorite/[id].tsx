@@ -60,6 +60,7 @@ export default function FavoritePage() {
 	const theme = useTheme()
 	const { colors } = theme
 	const router = useRouter()
+	const [compactHeader, setCompactHeader] = useState(false)
 	const [refreshing, setRefreshing] = useState(false)
 	const linkedPlaylistId = useCheckLinkedToPlaylist(Number(id), 'favorite')
 
@@ -176,11 +177,14 @@ export default function FavoritePage() {
 				elevated
 				style={{ backgroundColor: 'transparent' }}
 			>
+				{!selectMode && <Appbar.BackAction onPress={() => router.back()} />}
 				<Appbar.Content
 					title={
 						selectMode
 							? `已选择\u2009${selected.size}\u2009首`
-							: favoriteData.pages[0].info.title
+							: compactHeader
+								? favoriteData.pages[0].info.title
+								: '收藏夹'
 					}
 					onPress={handleDoubleTap}
 				/>
@@ -205,14 +209,21 @@ export default function FavoritePage() {
 							}}
 						/>
 					</>
-				) : (
-					<Appbar.BackAction onPress={() => router.back()} />
-				)}
+				) : compactHeader ? (
+					<Appbar.Action
+						icon='sync'
+						accessibilityLabel='同步收藏夹'
+						onPress={handleSync}
+					/>
+				) : null}
 			</Appbar.Header>
 
 			<View style={styles.listContainer}>
 				<TrackList
 					listRef={listRef}
+					onScroll={(event) =>
+						setCompactHeader(event.nativeEvent.contentOffset.y > 150)
+					}
 					tracks={tracks}
 					playTrack={playTrack}
 					trackMenuItems={trackMenuItems}

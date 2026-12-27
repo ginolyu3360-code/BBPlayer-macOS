@@ -105,6 +105,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	secondaryButtonContainerColor,
 	secondaryButtonIconColor,
 }: PlaylistHeaderProps) {
+	const [expanded, setExpanded] = useState(false)
 	const [showFullTitle, setShowFullTitle] = useState(false)
 	const router = useRouter()
 	const { colors } = useTheme()
@@ -417,6 +418,9 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 			{/* 描述 */}
 			{!!playlist.description && (
 				<Text
+					numberOfLines={expanded ? undefined : 3}
+					onPress={() => setExpanded(!expanded)}
+					accessibilityHint={expanded ? '收起简介' : '展开简介'}
 					style={styles.description}
 					variant='bodyMedium'
 				>

@@ -857,6 +857,7 @@ function LocalPlaylistContent({
 
 	/** Current FlashList scroll offset */
 	const scrollOffsetRef = useRef(0)
+	const [compactHeader, setCompactHeader] = useState(false)
 
 	/** Auto-scroll interval handle */
 	const autoScrollRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -1166,7 +1167,9 @@ function LocalPlaylistContent({
 					title={
 						selectMode
 							? `已选择\u2009${selected.size}\u2009首`
-							: playlistMetadata.title
+							: compactHeader
+								? playlistMetadata.title
+								: '歌单'
 					}
 					onPress={handleDoubleTap}
 				/>
@@ -1206,6 +1209,14 @@ function LocalPlaylistContent({
 					</>
 				) : (
 					<>
+						{compactHeader && !startSearch && (
+							<Appbar.Action
+								icon='play'
+								accessibilityLabel='播放全部'
+								disabled={isPreparingSort}
+								onPress={() => void playAll()}
+							/>
+						)}
 						{playlistMetadata.shareId && hasSyncFailures && (
 							<Appbar.Action
 								icon='alert-circle'
@@ -1276,6 +1287,7 @@ function LocalPlaylistContent({
 					viewabilityConfig={{ itemVisiblePercentThreshold: 50 }}
 					onScroll={(e) => {
 						scrollOffsetRef.current = e.nativeEvent.contentOffset.y
+						setCompactHeader(scrollOffsetRef.current > 150)
 					}}
 					ListHeaderComponent={
 						<>
