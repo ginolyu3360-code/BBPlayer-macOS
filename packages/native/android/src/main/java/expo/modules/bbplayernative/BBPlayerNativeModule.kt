@@ -46,6 +46,10 @@ class BBPlayerNativeModule : Module() {
             withContext(Dispatchers.IO) { PinnedLANClient.request(endpoint, pin, path, bearer, body) }
         }
 
+        AsyncFunction("requestCloudSyncAsync") Coroutine { endpoint: String, device: String, bearer: String, body: String ->
+            withContext(Dispatchers.IO) { CloudSyncClient.request(endpoint, device, bearer, body) }
+        }
+
         AsyncFunction("readAudioFileAsync") Coroutine { uri: String, retain: Boolean ->
             withContext(Dispatchers.IO) { AudioFileAccess.read(requireContext(), uri, retain) }
         }

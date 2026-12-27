@@ -32,6 +32,12 @@ declare class BBPlayerNativeModule extends NativeModule {
 		bearer: string | null,
 		body: string,
 	): Promise<string>
+	requestCloudSyncAsync(
+		endpoint: string,
+		device: string,
+		bearer: string,
+		body: string,
+	): Promise<string>
 	readAudioFileAsync(uri: string, retain: boolean): Promise<LocalAudioFile>
 	getSupportedAbisAsync(): Promise<string[]>
 	/**
@@ -155,3 +161,11 @@ export const requestLANSyncAsync = (
 /** Brief Bonjour discovery; callers must still verify the paired certificate. */
 export const discoverLANPeersAsync = () =>
 	getNativeModule().discoverLANPeersAsync()
+
+/** Cloud HTTPS uses platform TLS trust, never the LAN custom trust policy. */
+export const requestCloudSyncAsync = (
+	endpoint: string,
+	device: string,
+	bearer: string,
+	body: string,
+) => getNativeModule().requestCloudSyncAsync(endpoint, device, bearer, body)
