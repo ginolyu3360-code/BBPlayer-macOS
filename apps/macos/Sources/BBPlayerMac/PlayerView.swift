@@ -102,12 +102,12 @@ struct LyricsPanel: View {
     private var matchSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack { Text("手动匹配歌词").font(.title2.bold()); Spacer(); Button("完成") { showMatch = false } }
-            HStack { Picker("来源", selection: $model.lyricSource) { Text("网易云").tag("netease"); Text("QQ").tag("qqmusic"); Text("酷狗").tag("kugou") }.frame(width: 140); TextField("歌名 / 歌手", text: $lyricSearch).onSubmit { Task { await model.searchLyrics(lyricSearch) } }; Button("搜索") { Task { await model.searchLyrics(lyricSearch) } } }
-            List(model.lyricCandidates) { candidate in Button { Task { await model.chooseLyrics(candidate); showMatch = false } } label: { HStack { Text(candidate.title); Spacer(); Text(candidate.artist).foregroundStyle(.secondary); Text(MD.time(candidate.duration)) } }.buttonStyle(.plain) }.frame(height: 200)
+            HStack { Picker("来源", selection: $model.lyricSource) { Text("网易云").tag("netease"); Text("QQ").tag("qqmusic"); Text("酷狗").tag("kugou") }.frame(width: 140); MusicSearchField(placeholder: "歌名 / 歌手", text: $lyricSearch).onSubmit { Task { await model.searchLyrics(lyricSearch) } }; Button("搜索") { Task { await model.searchLyrics(lyricSearch) } } }
+            List(model.lyricCandidates) { candidate in Button { Task { await model.chooseLyrics(candidate); showMatch = false } } label: { HStack { Text(candidate.title); Spacer(); Text(candidate.artist).foregroundStyle(.secondary); Text(MD.time(candidate.duration)) } }.buttonStyle(.plain) }.listStyle(.plain).scrollContentBackground(.hidden).frame(height: 200)
             Text("或粘贴 LRC / SPL 歌词").font(.headline)
             TextEditor(text: $manualText).font(.system(.body, design: .monospaced)).frame(height: 160)
             Button("应用粘贴的歌词") { do { let parsed = LyricsParser.parse(manualText); guard !parsed.lines.isEmpty else { model.message = "没有识别到带时间戳的歌词。"; return }; try model.applyLyrics(parsed); showMatch = false } catch { model.message = error.localizedDescription } }.disabled(manualText.isEmpty)
-        }.padding(24).frame(width: 650)
+        }.padding(24).frame(width: 650).buttonStyle(MDButtonStyle())
     }
 }
 struct LyricScrollView: View {
@@ -135,7 +135,7 @@ struct LyricScrollView: View {
                     }.font(.caption).padding(.horizontal, 12)
                 }
                 GeometryReader { geometry in
-                    observeUserScroll(ScrollView {
+                    observeUserScroll(MusicScrollView {
                         if model.player.lyrics.lines.isEmpty {
                             ContentUnavailableView("暂无歌词", systemImage: "text.quote",
                                                    description: Text(model.lyricMessage ?? "选择歌曲后可手动匹配歌词。"))

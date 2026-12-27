@@ -112,7 +112,7 @@ struct CompactPlayerView: View {
             if expanded {
                 Divider()
                 ScrollViewReader { proxy in
-                    ScrollView {
+                    MusicScrollView {
                         LazyVStack(alignment: .leading, spacing: 5) {
                             ForEach(Array(player.snapshot.queue.enumerated()), id: \.offset) { index, track in
                                 Button { player.skip(to: index) } label: {

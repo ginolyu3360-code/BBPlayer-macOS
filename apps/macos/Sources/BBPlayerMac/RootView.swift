@@ -86,8 +86,6 @@ struct RootView: View {
         }
         .disabled(model.isRestoringLibrary)
         .background(colors.backdrop)
-        .environment(\.playbackColors, colors)
-        .tint(colors.accent)
         .task(id: model.player.currentTrack?.coverURL) {
             var next = PlaybackColors().hue
             if let url = model.player.currentTrack?.coverURL,
@@ -101,17 +99,20 @@ struct RootView: View {
         .sheet(isPresented: $model.showNewPlaylist, onDismiss: { renaming = nil; summary = "" }) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(renaming == nil ? "新建歌单" : "编辑歌单").font(.title2.bold())
-                TextField("歌单名称", text: $newTitle).onSubmit(savePlaylist)
+                TextField("歌单名称", text: $newTitle).textFieldStyle(.plain).searchSurface(focused: false).onSubmit(savePlaylist)
                 TextField("歌单简介（选填）", text: $summary, axis: .vertical)
-                    .lineLimit(3...6).textFieldStyle(.roundedBorder)
+                    .lineLimit(3...6).textFieldStyle(.plain).padding(.vertical, 9).searchSurface(focused: false)
                 HStack {
                     Button("取消", role: .cancel) { model.showNewPlaylist = false }
                     Spacer()
                     Button(renaming == nil ? "创建" : "保存", action: savePlaylist)
+                        .buttonStyle(MDButtonStyle(prominent: true))
                         .keyboardShortcut(.defaultAction).disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }.padding(24).frame(width: 380)
+            }.padding(24).frame(width: 380).background(colors.backdrop).buttonStyle(MDButtonStyle())
         }
+        .environment(\.playbackColors, colors)
+        .tint(colors.accent)
         .alert("删除歌单？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { playlist in
             Button("取消", role: .cancel) { deleting = nil }
             Button("删除歌单", role: .destructive) { deleting = nil; model.deletePlaylist(playlist) }
@@ -140,7 +141,7 @@ struct RootView: View {
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            ScrollView {
+            MusicScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     navigation(.home)
                     sidebarHeading("曲库", expanded: $libraryExpanded)
@@ -243,9 +244,8 @@ struct RootView: View {
                 .buttonStyle(.borderless)
                 .disabled(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        .searchSurface(focused: searchFocused)
         .frame(maxWidth: 480)
-        .background(colors.surface, in: Capsule())
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20).padding(.vertical, 8)
     }
@@ -291,7 +291,7 @@ struct RootView: View {
                         model.playCollection()
                     } label: {
                         Label(filtered ? "播放筛选结果" : (whole ? "播放全部" : "播放已加载"), systemImage: "play.fill")
-                    }.buttonStyle(.borderedProminent).disabled(model.displayedTracks.isEmpty || model.busy)
+                    }.buttonStyle(MDButtonStyle(prominent: true)).disabled(model.displayedTracks.isEmpty || model.busy)
                     ActionMenu(title: "歌单操作") {
                         Group {
                             Button(filtered ? "筛选结果加入队列" : (whole ? "全部加入队列" : "已加载歌曲加入队列")) { model.enqueueCollection() }
@@ -317,22 +317,38 @@ struct RootView: View {
                 }
             }.buttonStyle(.borderless)
             if model.section == .search {
-                Picker("搜索来源", selection: Binding(get: { model.searchLocal }, set: { model.selectSearchSource(local: $0) })) {
-                    Text("B 站").tag(false)
-                    Text("本地").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 164)
-                if !model.submittedSearch.isEmpty {
-                    Text("搜索「\(model.submittedSearch)」").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                HStack(spacing: 4) {
+                    ForEach([false, true], id: \.self) { local in
+                        let selected = model.searchLocal == local
+                        Button { model.selectSearchSource(local: local) } label: {
+                            Label(local ? "本地" : "B 站", systemImage: local ? "music.note.list" : "play.rectangle")
+                                .font(.callout.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? colors.accent : Color.secondary)
+                                .frame(width: 84, height: 30)
+                                .background(selected ? colors.selection : .clear, in: Capsule())
+                                .contentShape(Capsule())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                    if !model.submittedSearch.isEmpty {
+                        Text("「\(model.submittedSearch)」").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }.accessibilityElement(children: .contain).accessibilityLabel("搜索来源")
             }
             if model.openedPlaylist?.kind == "local" || model.showingDownloads {
                 HStack {
-                    TextField("在此歌单中搜索歌名或歌手", text: $model.playlistQuery)
-                        .textFieldStyle(.roundedBorder)
+                    MusicSearchField(placeholder: "筛选歌名或歌手", text: $model.playlistQuery)
+                        .frame(maxWidth: 360)
                         .onChange(of: model.playlistQuery) { _, _ in model.loadSection() }
-                    Picker("显示顺序", selection: Binding(get: { model.playlistSort }, set: model.setPlaylistSort)) {
-                        ForEach(PlaylistSortOrder.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }.labelsHidden().fixedSize().help("显示顺序")
+                    Spacer(minLength: 0)
+                    Menu {
+                        Picker("显示顺序", selection: Binding(get: { model.playlistSort }, set: model.setPlaylistSort)) {
+                            ForEach(PlaylistSortOrder.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }.pickerStyle(.inline)
+                    } label: {
+                        Label(model.playlistSort.label, systemImage: "arrow.up.arrow.down")
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .background(colors.surface, in: Capsule())
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("显示顺序")
                 }
             }
         }.padding(.horizontal, 20).padding(.vertical, 14)
@@ -354,10 +370,10 @@ struct RootView: View {
                 if model.libraryPlaylists.isEmpty {
                     ContentUnavailableView("还没有歌单", systemImage: "music.note.list", description: Text("新建歌单或导入已有歌单。"))
                 } else {
-                    ScrollView { playlistGrid(model.libraryPlaylists).padding(20) }
+                    MusicScrollView { playlistGrid(model.libraryPlaylists).padding(20) }
                 }
             } else if !model.playlists.isEmpty && model.openedPlaylist == nil {
-                ScrollView { playlistGrid(model.playlists).padding(20); moreButton }
+                MusicScrollView { playlistGrid(model.playlists).padding(20); moreButton }
             } else if !model.following.isEmpty {
                 followingList
             } else if model.busy && model.openedPlaylist?.kind == "favorite" {
@@ -376,7 +392,7 @@ struct RootView: View {
             let wide = geometry.size.width >= 780
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 26))
                               : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
-            ScrollView {
+            MusicScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if let current = model.player.currentTrack {
                         Button { model.showPlayer = true } label: {
@@ -448,7 +464,7 @@ struct RootView: View {
     }
 
     private var followingList: some View {
-        ScrollView {
+        MusicScrollView {
             LazyVStack(alignment: .leading) {
                 ForEach(model.following) { person in
                     Button { model.openFollowing(person) } label: {

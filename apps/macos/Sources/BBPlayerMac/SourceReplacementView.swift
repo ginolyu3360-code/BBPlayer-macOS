@@ -6,6 +6,7 @@ struct SourceReplacementView: View {
     let songID: UUID
     let original: Track
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.playbackColors) private var colors
     @State private var current: Track?
     @State private var searching = false
     @State private var video: Track?
@@ -18,44 +19,52 @@ struct SourceReplacementView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("替换音乐来源").font(.title2.bold())
-            Text("保留同一首歌的歌单位置和累计收听记录。历史详情仍显示当时实际播放的来源。")
-            Text("当前队列继续使用原来源；旧来源的下载、歌词和播放进度单独保留，不会套用到新来源。")
-                .font(.callout).foregroundStyle(.secondary)
-            GroupBox("当前来源") { sourceLabel(current ?? original) }
+            Label("替换音乐来源", systemImage: "arrow.triangle.2.circlepath").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 5) {
+                Text("歌单位置和累计收听记录会保留，历史详情仍显示当时的来源。")
+                Text("当前队列继续播放旧来源。已下载的音频、歌词和进度保留在旧来源下。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            sourceCard("当前来源", track: current ?? original, preview: false)
             HStack {
-                Button("搜索或粘贴 B 站链接 / BV 号…") { searching = true }.disabled(saving)
+                Button { searching = true } label: {
+                    Label("搜索或粘贴 B 站链接 / BV 号", systemImage: "magnifyingglass")
+                }.disabled(saving)
                 if loadingParts { ProgressView().controlSize(.small); Text("正在读取分 P…").font(.caption) }
             }
             if parts.count > 1 {
                 Text("选择准确的分 P").font(.headline)
-                List(parts) { part in
-                    HStack {
-                        Text(part.title).lineLimit(2)
-                        Spacer()
-                        Text(MD.time(part.duration)).font(.caption)
-                        Button(candidate?.id == part.id ? "已选择" : "选择") { candidate = part }
-                    }
-                }.frame(height: 130).disabled(saving)
+                MusicScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(parts) { part in
+                            let selected = candidate?.id == part.id
+                            Button { candidate = part } label: {
+                                HStack {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(colors.accent)
+                                    Text(part.title).lineLimit(2)
+                                    Spacer()
+                                    Text(MD.time(part.duration)).font(.caption.monospacedDigit())
+                                }.padding(8)
+                                    .background(selected ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }.padding(.trailing, 8)
+                }.frame(height: 110).disabled(saving)
             }
-            if let candidate {
-                GroupBox("确认新来源") {
-                    HStack {
-                        sourceLabel(candidate)
-                        Button("试听") { model.player.preview(candidate) }.disabled(saving)
-                    }
-                }
-            }
+            if let candidate { sourceCard("新来源", track: candidate, preview: true) }
             if let errorMessage { Text(errorMessage).foregroundStyle(.red).textSelection(.enabled) }
-            Spacer(minLength: 0)
+            Divider()
             HStack {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
                 Spacer()
                 if saving { ProgressView().controlSize(.small); Text("正在保护并保存资料…").font(.caption) }
-                Button("确认替换") { save() }.buttonStyle(.borderedProminent)
+                Button("确认替换") { save() }.buttonStyle(MDButtonStyle(prominent: true))
                     .disabled(candidate == nil || loadingParts || saving || candidate?.id == current?.id)
             }
-        }.padding(24).frame(width: 690, height: 600)
+        }.padding(24).frame(width: 650).fixedSize(horizontal: false, vertical: true)
+            .background(colors.backdrop).buttonStyle(MDButtonStyle())
             .interactiveDismissDisabled(saving)
             .sheet(isPresented: $searching, onDismiss: { model.player.endPreview() }) {
                 let track = current ?? original
@@ -71,13 +80,21 @@ struct SourceReplacementView: View {
             .onDisappear { model.player.endPreview() }
     }
 
-    private func sourceLabel(_ track: Track) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(track.title).font(.headline).lineLimit(3)
-            Text(track.artist).font(.callout).foregroundStyle(.secondary)
-            Text("\(track.bvid) · 分 P \(track.cid.map(String.init) ?? "待选择") · \(MD.time(track.duration))")
-                .font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
+    private func sourceCard(_ title: String, track: Track, preview: Bool) -> some View {
+        HStack(spacing: 14) {
+            Artwork(url: track.coverURL, radius: 10).frame(width: 68, height: 68)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(colors.accent)
+                Text(track.title).font(.headline).lineLimit(2).help(track.title)
+                Text(track.artist).lineLimit(1)
+                Text("\(track.bvid) · 分 P \(track.cid.map(String.init) ?? "待选择") · \(MD.time(track.duration))")
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if preview {
+                Button { model.player.preview(track) } label: { Label("试听", systemImage: "play.fill") }
+                    .disabled(saving)
+            }
+        }.padding(14).background(preview ? colors.selection : colors.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func loadParts() async {

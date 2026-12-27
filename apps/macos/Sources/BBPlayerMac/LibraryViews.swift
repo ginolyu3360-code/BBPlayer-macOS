@@ -29,6 +29,7 @@ struct QueueView: View {
                             Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
                         }
                     }.padding(.vertical, 4)
+                    .background { if index == 0 { OverlayScroller() } }
                 }.onMove { offsets, destination in
                     player.moveQueue(fromOffsets: offsets, toOffset: destination)
                 }
@@ -72,7 +73,7 @@ struct DownloadsView: View {
     var body: some View {
         if model.downloads.jobs.isEmpty { ContentUnavailableView("还没有下载", systemImage: "arrow.down.circle", description: Text("在歌曲菜单中选择「下载离线音频」。")) }
         else {
-            ScrollView {
+            MusicScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(DownloadManager.displayOrder(model.downloads.jobs)) { job in
                         HStack(spacing: 15) {
@@ -134,7 +135,7 @@ struct HistoryView: View {
     @Bindable var model: AppModel
     @State private var showAnnualListening = false
     var body: some View {
-        ScrollView {
+        MusicScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Button("年度听歌报告", systemImage: "chart.bar") { showAnnualListening = true }
                 if let summary = model.summary {
@@ -228,7 +229,7 @@ struct ImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack { Text("导入外部歌单").font(.title2.bold()); Spacer(); Button("完成") { model.player.endPreview(); dismiss() } }
-            HStack { Picker("来源", selection: $source) { Text("网易云音乐").tag("netease"); Text("QQ 音乐").tag("qq") }.frame(width: 170); TextField("歌单链接或 ID", text: $input); Button("读取") { Task { await model.beginImport(input: input, source: source) } }.disabled(model.importRunning || model.busy || input.isEmpty) }
+            HStack { Picker("来源", selection: $source) { Text("网易云音乐").tag("netease"); Text("QQ 音乐").tag("qq") }.frame(width: 170); MusicSearchField(placeholder: "歌单链接或 ID", text: $input); Button("读取") { Task { await model.beginImport(input: input, source: source) } }.disabled(model.importRunning || model.busy || input.isEmpty) }
             Text("自动搜索请求至少间隔 4 秒；连续 5 首无结果会暂停 5 分钟。退出保留进度，重试失败项会保留已有结果。").font(.caption).foregroundStyle(.secondary)
             if let job = model.importJob {
                 HStack { Text("\(job.title) · \(job.cursor) / \(job.matches.count)").font(.headline); Spacer(); Toggle("只看待检查", isOn: $onlyIssues).toggleStyle(.checkbox); Button(model.importRunning ? "暂停" : "继续匹配") { model.importRunning ? model.pauseImport() : model.resumeImport() }.disabled(job.cursor >= job.matches.count); Button("保存歌单") { model.saveImport() }.disabled(model.importRunning || job.saved) }
@@ -240,7 +241,7 @@ struct ImportView: View {
                     Text("可在 " + until.formatted(date: .omitted, time: .standard) + " 后继续或重试；不会自动重新发起请求。").font(.caption).foregroundStyle(.secondary)
                 }
                 ProgressView(value: Double(job.cursor), total: Double(max(1, job.matches.count)))
-                ScrollView {
+                MusicScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(Array(job.matches.enumerated()), id: \.element.id) { index, match in
                             if !onlyIssues || (!match.reviewed && (match.score < 0.72 || match.track == nil)) {
@@ -261,7 +262,7 @@ struct ImportView: View {
                     }
                 }
             } else { Spacer(); ContentUnavailableView("导入并检查匹配结果", systemImage: "square.and.arrow.down", description: Text("歌曲会匹配到 B 站音频，检查后保存到本地歌单。")); Spacer() }
-        }.padding(24).frame(width: 790, height: 620)
+        }.padding(24).frame(width: 790, height: 620).buttonStyle(MDButtonStyle())
             .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
                 if let editing, let job = model.importJob, job.matches.indices.contains(editing) {
                     ImportSearchView(api: model.api, song: job.matches[editing].song) { track in
@@ -277,6 +278,7 @@ struct ImportView: View {
 
 
 struct ImportSearchView: View {
+    @Environment(\.playbackColors) private var colors
     let api: BilibiliClient
     let song: ExternalSong
     var select: (Track) -> Void
@@ -292,34 +294,32 @@ struct ImportSearchView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("重新搜索 · \(song.title)").font(.headline)
             HStack {
-                TextField("歌名、歌手或 B 站视频链接 / BV 号", text: $query).onSubmit { search() }
-                Button("搜索") { search() }.disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("完成") { dismiss() }
+                Text("重新搜索").font(.title2.bold())
+                Text(song.title).foregroundStyle(.secondary).lineLimit(1).help(song.title)
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.borderless)
+            }
+            HStack {
+                MusicSearchField(placeholder: "歌名、歌手、B 站链接或 BV 号", text: $query).onSubmit { search() }
+                Button("搜索") { search() }.buttonStyle(MDButtonStyle(prominent: true))
+                    .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             HStack {
                 Button("只搜歌名") { query = song.title; search() }
                 Button("歌名和歌手") { query = song.title + " " + song.artist; search() }
-            }.font(.caption)
-            if searching { ProgressView("正在搜索 B 站…") }
+                Spacer()
+                if searching { ProgressView().controlSize(.small) }
+                else if !candidates.isEmpty { Text("\(candidates.count) 个结果").foregroundStyle(.secondary) }
+            }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if searched && !searching && error == nil && candidates.isEmpty {
                 ContentUnavailableView("没有搜索结果", systemImage: "magnifyingglass", description: Text("尝试只搜歌名、减少关键词，或直接粘贴已找到的 B 站视频链接。"))
             } else {
-                List(candidates) { track in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(track.title).lineLimit(3)
-                            Text(track.artist).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("试听") { preview(track) }
-                        Button("选择") { select(track) }
-                    }
-                }
+                SourceCandidateList(candidates: candidates, select: select, preview: preview)
             }
-        }.padding(24).frame(width: 690, height: 450)
+        }.padding(22).frame(width: 690, height: 500)
+            .buttonStyle(MDButtonStyle()).background(colors.backdrop)
             .onAppear { query = song.title + " " + song.artist; search() }
             .task(id: generation) {
                 guard generation > 0 else { return }
@@ -345,6 +345,35 @@ struct ImportSearchView: View {
         error = nil
         searching = true
         generation += 1
+    }
+}
+
+struct SourceCandidateList: View {
+    let candidates: [Track]
+    let select: (Track) -> Void
+    let preview: (Track) -> Void
+
+    var body: some View {
+        MusicScrollView {
+            LazyVStack(spacing: 2) {
+                ForEach(candidates) { track in
+                    HStack(spacing: 12) {
+                        Artwork(url: track.coverURL, radius: 8).frame(width: 56, height: 42)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(track.title).font(.body.weight(.medium)).lineLimit(2).help(track.title)
+                            Text(track.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if track.duration > 0 {
+                            Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Button { preview(track) } label: {
+                            Label("试听", systemImage: "play.fill")
+                        }.buttonStyle(.borderless)
+                        Button("选择") { select(track) }
+                    }.padding(.vertical, 8).padding(.trailing, 10)
+                }
+            }
+        }.buttonStyle(MDButtonStyle())
     }
 }
 
@@ -380,6 +409,7 @@ struct SelectableTrackList: View {
                 }
                 ForEach(tracks) { track in
                     trackLabel(track).tag(track.id)
+                        .background { if track.id == tracks.first?.id { OverlayScroller() } }
                         .onAppear { if track.id == tracks.last?.id { onEnd?() } }
                 }
             }

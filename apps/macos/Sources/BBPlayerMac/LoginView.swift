@@ -36,7 +36,7 @@ struct LoginView: View {
                 HStack {
                     Button(locked ? "授权并恢复登录" : "重试连接") {
                         Task { await model.restoreLogin(authorizing: locked ? .interactive : nil) }
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(MDButtonStyle(prominent: true))
                     Button("改用扫码登录") { model.cancelLoginRetry(); useNewLogin = true }
                 }
             } else {

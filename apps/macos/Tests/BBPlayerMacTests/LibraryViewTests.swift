@@ -263,6 +263,27 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertTrue(model.tracks.isEmpty)
     }
 
+    @MainActor func testCandidateListUsesOverlayScroller() throws {
+        _ = NSApplication.shared
+        let tracks = (1...24).map {
+            Track(bvid: "fixture\($0)", title: "午夜电台的雨声 · Chapter \($0)", artist: "远山", duration: 236)
+        }
+        let list = SourceCandidateList(candidates: tracks, select: { _ in }, preview: { _ in })
+        try renderView(list.background(PlaybackColors().backdrop), name: "candidate-list", size: CGSize(width: 646, height: 330)) { host in
+            @MainActor func findScrollView(_ view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView { return scroll }
+                for child in view.subviews {
+                    if let scroll = findScrollView(child) { return scroll }
+                }
+                return nil
+            }
+            let scroll = try XCTUnwrap(findScrollView(host))
+            XCTAssertEqual(scroll.scrollerStyle, .overlay)
+            XCTAssertTrue(scroll.autohidesScrollers)
+            XCTAssertGreaterThan(scroll.documentView?.bounds.height ?? 0, scroll.bounds.height)
+        }
+    }
+
     @MainActor func testRefreshRendersHomeQueueLyricsAndSettingsForExistingLibrary() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -298,6 +319,17 @@ final class LibraryViewTests: XCTestCase {
         model.openLocalPlaylist(try XCTUnwrap(model.localPlaylists.first))
         await settle(model)
         try render(model, name: "playlist-narrow", size: CGSize(width: 900, height: 600))
+        let song = try XCTUnwrap(model.database.songIdentity(sourceID: tracks[0].id))
+        let replacement = SourceReplacementView(model: model, songID: song.id, original: tracks[0])
+        let size = NSHostingView(rootView: replacement).fittingSize
+        XCTAssertLessThan(size.height, 500)
+        try renderView(replacement, name: "source-replacement", size: size)
+        model.query = "雨声"
+        model.selectSearchSource(local: true)
+        await settle(model)
+        try render(model, name: "search-local", size: CGSize(width: 900, height: 600))
+        model.clearSearch()
+        model.selectSearchSource(local: false)
         model.navigate(.home)
         await settle(model)
         try render(model, name: "home-light-900", size: CGSize(width: 900, height: 600))
@@ -483,13 +515,14 @@ final class LibraryViewTests: XCTestCase {
                        appearance: model.appearanceScheme == .dark ? .darkAqua : .aqua)
     }
 
-    @MainActor private func renderView<V: View>(_ view: V, name: String, size: CGSize, appearance: NSAppearance.Name = .aqua) throws {
+    @MainActor private func renderView<V: View>(_ view: V, name: String, size: CGSize, appearance: NSAppearance.Name = .aqua, inspect: ((NSView) throws -> Void)? = nil) throws {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
         host.appearance = NSAppearance(named: appearance)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
+        try inspect?(host)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         XCTAssertEqual(bitmap.pixelsWide, Int(host.bounds.width * window.backingScaleFactor))

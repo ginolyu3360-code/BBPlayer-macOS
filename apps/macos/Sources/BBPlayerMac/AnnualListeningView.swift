@@ -37,7 +37,7 @@ struct AnnualListeningView: View {
                 if report.plays == 0 {
                     ContentUnavailableView("这一年还没有播放记录", systemImage: "music.note")
                 } else {
-                    ScrollView {
+                    MusicScrollView {
                         VStack(alignment: .leading, spacing: 22) {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("累计收听").foregroundStyle(.secondary)

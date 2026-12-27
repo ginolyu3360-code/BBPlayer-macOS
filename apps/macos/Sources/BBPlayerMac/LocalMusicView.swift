@@ -33,9 +33,9 @@ struct LocalMusicView: View {
                 HStack {
                     Text("\(tracks.count) 首").foregroundStyle(.secondary)
                     Spacer()
-                    TextField("筛选本地歌曲", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 210)
+                    MusicSearchField(placeholder: "筛选本地歌曲", text: $query).frame(maxWidth: 210)
                     Button(action: { model.chooseLocalAudio() }) { Label("添加", systemImage: "plus") }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(MDButtonStyle(prominent: true))
                 }.padding(.horizontal, 20)
                 if filtered.isEmpty {
                     ContentUnavailableView {

@@ -3,20 +3,11 @@ import ImageIO
 import SwiftUI
 
 enum MD {
-    static let accent = Color(red: 0.88, green: 0.65, blue: 0.35)
-
-    static func controlAccent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? accent : Color(red: 0.46, green: 0.29, blue: 0.10)
-    }
-    static func background(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.11, green: 0.105, blue: 0.10) : Color(red: 0.969, green: 0.957, blue: 0.938)
-    }
-    static func surface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.16, green: 0.151, blue: 0.14) : Color(red: 0.923, green: 0.902, blue: 0.871)
-    }
-    static func container(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.25, green: 0.20, blue: 0.15) : Color(red: 0.93, green: 0.854, blue: 0.737)
-    }
+    static let accent = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(red: 0.42, green: 0.85, blue: 0.80, alpha: 1)
+            : NSColor(red: 0.03, green: 0.42, blue: 0.40, alpha: 1)
+    })
     static func time(_ value: Double) -> String { guard value.isFinite else { return "0:00" }; let seconds = max(0, Int(value)); return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60) : String(format: "%d:%02d", seconds / 60, seconds % 60) }
 }
 extension Color {
@@ -42,10 +33,10 @@ struct Artwork: View {
     var url: URL?
     var radius: CGFloat = 12
     @State private var image: NSImage?
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.playbackColors) private var colors
     var body: some View {
         // Let the slot determine layout, even when the image is wider than its frame.
-        MD.surface(scheme)
+        colors.surface
             .overlay {
                 if let image { Image(nsImage: image).resizable().scaledToFill() }
                 else { Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary) }
@@ -62,13 +53,73 @@ struct Artwork: View {
 }
 struct MDButtonStyle: ButtonStyle {
     @Environment(\.playbackColors) private var colors
+    @Environment(\.isEnabled) private var enabled
     var prominent = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.padding(.horizontal, 12).padding(.vertical, 7)
-            .background(prominent ? colors.accent.opacity(configuration.isPressed ? 0.7 : 1) : colors.selection.opacity(configuration.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 7))
-            .foregroundStyle(prominent ? colors.ink : Color.primary)
+        configuration.label
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 13).frame(minHeight: 30)
+            .foregroundStyle(prominent ? colors.ink : colors.accent)
+            .background(prominent ? colors.accent : colors.selection, in: Capsule())
+            .contentShape(Capsule())
+            .opacity(enabled ? (configuration.isPressed ? 0.68 : 1) : 0.45)
     }
 }
+
+struct MusicSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(placeholder, text: $text).textFieldStyle(.plain).focused($focused)
+            if !text.isEmpty {
+                Button { text = ""; focused = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }.buttonStyle(.plain).accessibilityLabel("清除输入")
+            }
+        }.searchSurface(focused: focused)
+    }
+}
+
+extension View {
+    func searchSurface(focused: Bool) -> some View {
+        padding(.horizontal, 12).frame(minHeight: 34)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 11))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11)
+                    .strokeBorder(.tint.opacity(focused ? 0.72 : 0), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+// Attach inside the document so only its own native scroller is affected.
+struct OverlayScroller: NSViewRepresentable {
+    final class Anchor: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let scroll = enclosingScrollView else { return }
+            scroll.scrollerStyle = .overlay
+            scroll.autohidesScrollers = true
+            scroll.verticalScroller?.controlSize = .small
+        }
+    }
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {}
+}
+
+struct MusicScrollView<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        ScrollView { content().background { OverlayScroller() } }
+    }
+}
+
 struct ActionMenu<Content: View>: View {
     var title = "更多操作"
     @ViewBuilder var content: () -> Content
@@ -120,13 +171,17 @@ struct CircleControl: View {
 }
 
 struct PlaybackColors: Equatable {
-    var hue = 0.078
+    var hue = 0.49
     var dark = false
-    var accent: Color { Color(hue: hue, saturation: dark ? 0.43 : 0.76, brightness: dark ? 1 : 0.44) }
+    var accent: Color {
+        // Keep green and yellow artwork accents legible against light surfaces.
+        let brightness = (0.10...0.52).contains(hue) ? 0.43 : 0.60
+        return Color(hue: hue, saturation: dark ? 0.42 : 0.78, brightness: dark ? 0.96 : brightness)
+    }
     var ink: Color { dark ? .black : .white }
-    var backdrop: Color { Color(hue: hue, saturation: dark ? 0.20 : 0.045, brightness: dark ? 0.13 : 0.99) }
-    var surface: Color { Color(hue: hue, saturation: dark ? 0.24 : 0.09, brightness: dark ? 0.21 : 0.97) }
-    var selection: Color { accent.opacity(dark ? 0.21 : 0.13) }
+    var backdrop: Color { dark ? Color(white: 0.105) : Color(white: 0.985) }
+    var surface: Color { dark ? Color(white: 0.16) : Color(white: 0.945) }
+    var selection: Color { accent.opacity(dark ? 0.19 : 0.11) }
 }
 
 extension EnvironmentValues {
