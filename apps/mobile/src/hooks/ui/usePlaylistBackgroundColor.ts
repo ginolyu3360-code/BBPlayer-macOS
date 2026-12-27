@@ -1,10 +1,12 @@
 import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import ImageThemeColors from '@bbplayer/image-theme-colors'
 import type { ImageRef } from 'expo-image'
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { AppState } from 'react-native'
+import { useTheme } from 'react-native-paper'
 
 import { useNowPlayingBar } from '@/hooks/ui/useNowPlayingBar'
+import { PlaybackPalette } from '@/hooks/ui/usePlaybackPalette'
 import { clampHslLightness, hexToHsl, hslToString } from '@/utils/color'
 import { reportErrorToSentry } from '@/utils/log'
 
@@ -94,6 +96,8 @@ export function usePlaylistBackgroundColor(
 	isDarkMode: boolean,
 	fallbackColor: string,
 ): PlaylistBackgroundColorResult {
+	const playback = useContext(PlaybackPalette)
+	const { colors } = useTheme()
 	const [palette, setPalette] = useState<ExtractedPalette | undefined>(
 		undefined,
 	)
@@ -109,7 +113,7 @@ export function usePlaylistBackgroundColor(
 	}, [])
 
 	useEffect(() => {
-		if (!imageRef) {
+		if (!imageRef || playback) {
 			setPalette(undefined)
 			return
 		}
@@ -142,7 +146,7 @@ export function usePlaylistBackgroundColor(
 		return () => {
 			isCancelled = true
 		}
-	}, [imageRef, appState])
+	}, [imageRef, appState, playback])
 
 	const result = useMemo<PlaylistBackgroundColorResult>(() => {
 		const dominantColor = getDominantColor(palette, isDarkMode)
@@ -192,7 +196,18 @@ export function usePlaylistBackgroundColor(
 		}
 	}, [palette, isDarkMode, fallbackColor])
 
-	useNowPlayingBar(result.nowPlayingBarColor)
+	useNowPlayingBar(
+		playback ? colors.elevation.level2 : result.nowPlayingBarColor,
+	)
 
+	if (playback)
+		return {
+			backgroundColor: colors.background,
+			nowPlayingBarColor: colors.elevation.level2,
+			primaryButtonColor: colors.primary,
+			primaryButtonTextColor: colors.onPrimary,
+			secondaryButtonContainerColor: colors.secondaryContainer,
+			secondaryButtonIconColor: colors.onSecondaryContainer,
+		}
 	return result
 }

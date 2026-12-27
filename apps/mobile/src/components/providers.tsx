@@ -19,6 +19,10 @@ import RNShake from 'react-native-shake'
 import GlobalErrorFallback from '@/components/ErrorBoundary'
 import { alert } from '@/components/modals/AlertModal'
 import { useModalStore } from '@/hooks/stores/useModalStore'
+import {
+	PlaybackPalette,
+	usePlaybackPalette,
+} from '@/hooks/ui/usePlaybackPalette'
 import { queryClient } from '@/lib/config/queryClient'
 import {
 	captureProfiling,
@@ -26,6 +30,7 @@ import {
 	PROFILING_DURATION_MS,
 } from '@/lib/performance'
 import { buildMaterial3PaperColors } from '@/lib/theme/material3Colors'
+import { playbackColors } from '@/lib/theme/playbackColors'
 import { storage } from '@/utils/mmkv'
 
 function DevTools() {
@@ -81,19 +86,18 @@ function ShakeProfiler() {
 
 export default function AppProviders({ children }: { children: ReactNode }) {
 	const colorScheme = useColorScheme()
-	const paperTheme = useMemo(
-		() =>
-			colorScheme === 'dark'
-				? {
-						...MD3DarkTheme,
-						colors: buildMaterial3PaperColors(colorScheme),
-					}
-				: {
-						...MD3LightTheme,
-						colors: buildMaterial3PaperColors(colorScheme),
-					},
-		[colorScheme],
-	)
+	const palette = usePlaybackPalette()
+	const paperTheme = useMemo(() => {
+		const dark = colorScheme === 'dark'
+		return {
+			...(dark ? MD3DarkTheme : MD3LightTheme),
+			colors: playbackColors(
+				buildMaterial3PaperColors(colorScheme),
+				palette,
+				dark,
+			),
+		}
+	}, [colorScheme, palette])
 
 	return (
 		<SafeAreaProvider>
@@ -113,7 +117,9 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 								<PaperProvider theme={paperTheme}>
 									{__DEV__ ? <DevTools /> : null}
 									<ShakeProfiler />
-									{children}
+									<PlaybackPalette.Provider value={palette}>
+										{children}
+									</PlaybackPalette.Provider>
 								</PaperProvider>
 							</QueryClientProvider>
 						</GestureHandlerRootView>

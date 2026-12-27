@@ -8,7 +8,7 @@ import {
 import { useValue } from '@legendapp/state/react'
 import { Image } from 'expo-image'
 import { useRouter, useSegments } from 'expo-router'
-import { memo, useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { EaseView } from 'react-native-ease'
 import {
@@ -38,6 +38,7 @@ import {
 } from '@/hooks/stores/nowPlayingBarStore'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
+import { PlaybackPalette } from '@/hooks/ui/usePlaybackPalette'
 import * as Haptics from '@/utils/haptics'
 import { resolveTrackCover } from '@/utils/imageUrl'
 
@@ -121,6 +122,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const isPlaying = useIsPlaying()
 	const state = usePlaybackState()
 	const currentTrack = useCurrentTrack()
+	const palette = useContext(PlaybackPalette)
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
 	const isVisible = currentTrack !== null
@@ -276,7 +278,9 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 						style={[
 							playerStyle,
 							{
-								backgroundColor: backgroundColor ?? colors.elevation.level2,
+								backgroundColor: palette
+									? colors.elevation.level2
+									: (backgroundColor ?? colors.elevation.level2),
 								paddingBottom: bottomPadding,
 								height:
 									nowPlayingBarStyle === 'bottom'
@@ -385,16 +389,22 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 
 							<View style={styles.nowPlayingBarControls}>
 								<Touchable
-									style={styles.nowPlayingBarControlButton}
+									style={[
+										styles.nowPlayingBarControlButton,
+										{ backgroundColor: colors.primary },
+									]}
 									onPress={() => playPause()}
 								>
 									{state === PlaybackState.BUFFERING ? (
-										<ActivityIndicator size='small' />
+										<ActivityIndicator
+											color={colors.onPrimary}
+											size='small'
+										/>
 									) : (
 										<Icon
 											source={finalPlayingIndicator}
 											size={24}
-											color={colors.onSurface}
+											color={colors.onPrimary}
 										/>
 									)}
 								</Touchable>
@@ -465,8 +475,8 @@ const styles = StyleSheet.create({
 		flex: 1,
 		alignItems: 'center',
 		justifyContent: 'center',
-		borderRadius: 24,
-		marginHorizontal: 20,
+		borderRadius: 36,
+		marginHorizontal: 14,
 		position: 'relative',
 		height: 48,
 		shadowColor: '#000',

@@ -1,12 +1,10 @@
-import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
-import ImageThemeColors from '@bbplayer/image-theme-colors'
 import { useIsPlaying } from '@bbplayer/orpheus'
 import { Computed, useObserveEffect } from '@legendapp/state/react'
 import { Canvas, LinearGradient, Rect, vec } from '@shopify/react-native-skia'
 import { useImage } from 'expo-image'
 import { useObserve } from 'expo-observe'
 import { router, useIsFocused } from 'expo-router'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
 	AppState,
 	StyleSheet,
@@ -41,8 +39,8 @@ import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerChaptersSheetStore } from '@/hooks/stores/usePlayerChaptersSheetStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
+import { PlaybackPalette } from '@/hooks/ui/usePlaybackPalette'
 import { resolveBilibiliImageUrl, resolveTrackCover } from '@/utils/imageUrl'
-import log, { reportErrorToSentry } from '@/utils/log'
 
 const AnimatedPagerView = createAnimatedComponent(PagerView)
 
@@ -73,8 +71,6 @@ function usePageScrollHandler(
 	)
 }
 
-const logger = log.extend('App.Player')
-
 export default function PlayerPage() {
 	const theme = useTheme()
 	const colors = theme.colors
@@ -102,7 +98,7 @@ export default function PlayerPage() {
 	)
 	const isFocused = useIsFocused()
 	const isPlaying = useIsPlaying()
-	const [palette, setPalette] = useState<ExtractedPalette | null>(null)
+	const palette = useContext(PlaybackPalette)
 	const [isForeground, setIsForeground] = useState(
 		AppState.currentState === 'active',
 	)
@@ -179,25 +175,6 @@ export default function PlayerPage() {
 				: 0
 		pagerRef.current?.setPage(targetIndex)
 	}
-
-	useEffect(() => {
-		if (!coverRef || !isForeground) return
-
-		let cancelled = false
-		// 加载新封面时保留当前配色；新结果到达后由对应背景做过渡。
-		ImageThemeColors.extractThemeColorAsync(coverRef)
-			.then((result) => {
-				if (!cancelled) setPalette(result ?? null)
-			})
-			.catch((e) => {
-				if (cancelled) return
-				logger.error('提取封面图片主题色失败', e)
-				reportErrorToSentry(e, '提取封面图片主题色失败', 'App.Player')
-			})
-		return () => {
-			cancelled = true
-		}
-	}, [coverRef, currentTrackCover, isForeground])
 
 	const gradientMainColor = useSharedValue(colors.background)
 	const gradientColors = useDerivedValue(() => [
