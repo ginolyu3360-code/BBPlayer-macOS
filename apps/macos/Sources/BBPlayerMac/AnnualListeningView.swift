@@ -3,6 +3,7 @@ import Charts
 import SwiftUI
 
 struct AnnualListeningView: View {
+    @Environment(\.playbackColors) private var colors
     let database: LibraryDatabase
     @Environment(\.dismiss) private var dismiss
     @State private var year = Calendar(identifier: .gregorian).component(.year, from: Date())
@@ -50,7 +51,7 @@ struct AnnualListeningView: View {
                                     BarMark(
                                         x: .value("月份", month),
                                         y: .value("小时", report.months[month - 1] / 3600)
-                                    ).foregroundStyle(MD.accent)
+                                    ).foregroundStyle(colors.accent)
                                         .accessibilityLabel("\(month) 月")
                                         .accessibilityValue(duration(report.months[month - 1]))
                                 }

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var showAccount = false
     @AppStorage(MacUpdates.checkOnLaunchKey) private var checkForUpdatesOnLaunch = true
     @Environment(\.colorScheme) private var scheme
+    private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
     @State private var category = Category.playback
 
     private enum Category: String, CaseIterable {
@@ -25,8 +26,8 @@ struct SettingsView: View {
                         Text(item.rawValue)
                             .font(.callout.weight(category == item ? .semibold : .regular))
                             .frame(maxWidth: .infinity, minHeight: 30)
-                            .foregroundStyle(category == item ? MD.controlAccent(scheme) : .primary)
-                            .background(category == item ? MD.container(scheme) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(category == item ? colors.accent : .primary)
+                            .background(category == item ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -34,7 +35,7 @@ struct SettingsView: View {
                 }
             }
             .padding(4)
-            .background(MD.surface(scheme), in: RoundedRectangle(cornerRadius: 8))
+            .background(colors.surface, in: RoundedRectangle(cornerRadius: 8))
             .padding(.horizontal, 20).padding(.vertical, 12)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("设置类别")
@@ -48,7 +49,8 @@ struct SettingsView: View {
             }
         }
         .frame(width: 680, height: 530)
-        .background(MD.background(scheme))
+        .background(colors.backdrop)
+        .environment(\.playbackColors, colors).tint(colors.accent)
         .onChange(of: model.player.preferences.floatingLyrics) { _, _ in model.updateVisibility() }
         .onChange(of: model.player.preferences.floatingLocked) { _, _ in model.updateVisibility() }
         .sheet(isPresented: $showAccount) { LoginView(model: model) }

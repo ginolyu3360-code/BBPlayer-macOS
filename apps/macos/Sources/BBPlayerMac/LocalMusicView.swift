@@ -4,6 +4,7 @@ import SwiftUI
 struct LocalMusicView: View {
     @Bindable var model: AppModel
     @State private var tracks: [Track] = []
+    @State private var failure: String?
     @State private var query = ""
     @State private var editing: Track?
     private var filtered: [Track] {
@@ -13,26 +14,50 @@ struct LocalMusicView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button("添加本地音乐…") { model.chooseLocalAudio() }
-                Spacer()
-                TextField("过滤本地音乐", text: $query).frame(maxWidth: 260)
-            }.padding(.horizontal, 20)
-            if filtered.isEmpty {
-                ContentUnavailableView(tracks.isEmpty ? "还没有本地音乐" : "未找到匹配项", systemImage: "music.note")
+            if let failure {
+                ContentUnavailableView {
+                    Label("无法读取本地音乐", systemImage: "exclamationmark.triangle")
+                } description: { Text(failure) } actions: { Button("重试", action: reload) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if tracks.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "music.note.list").font(.system(size: 32))
+                        .foregroundStyle(.tint).frame(width: 76, height: 76)
+                        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 22))
+                    Text("还没有本地音乐").font(.title2.bold())
+                    Text("从 Mac 选择音频文件，添加到曲库。").foregroundStyle(.secondary)
+                    Button(action: { model.chooseLocalAudio() }) { Label("添加本地音乐", systemImage: "plus") }
+                        .buttonStyle(MDButtonStyle(prominent: true))
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                SelectableTrackList(model: model, tracks: filtered, selectionScope: query, play: { track in
-                    let queue = filtered
-                    guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
-                    model.player.setQueue(queue, index: index)
-                }, editLocal: { editing = $0 })
+                HStack {
+                    Text("\(tracks.count) 首").foregroundStyle(.secondary)
+                    Spacer()
+                    TextField("筛选本地歌曲", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 210)
+                    Button(action: { model.chooseLocalAudio() }) { Label("添加", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent)
+                }.padding(.horizontal, 20)
+                if filtered.isEmpty {
+                    ContentUnavailableView {
+                        Label("未找到匹配项", systemImage: "magnifyingglass")
+                    } actions: { Button("清除筛选") { query = "" } }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    SelectableTrackList(model: model, tracks: filtered, selectionScope: query, play: { track in
+                        let queue = filtered
+                        guard let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
+                        model.player.setQueue(queue, index: index)
+                    }, editLocal: { editing = $0 })
+                }
             }
         }
         .sheet(item: $editing) { track in LocalAudioMetadataEditor(model: model, track: track) }
-        .task(id: model.localFilesRevision) {
-            do { tracks = try model.database.localTracks() }
-            catch { model.message = error.localizedDescription }
-        }
+        .task(id: model.localFilesRevision) { reload() }
+    }
+
+    private func reload() {
+        do { tracks = try model.database.localTracks(); failure = nil }
+        catch { failure = error.localizedDescription }
     }
 }
 

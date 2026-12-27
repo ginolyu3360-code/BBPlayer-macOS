@@ -31,10 +31,10 @@ struct EqualizerSettingsView: View {
                             settings.gains = preset.gains
                             model.player.preferences.equalizer = settings
                             presetName = preset.name
-                        }
+                        }.lineLimit(1).help(preset.name)
                         Spacer()
-                        Button("删除预设", systemImage: "trash") { pendingRemoval = preset }
-                            .labelStyle(.iconOnly)
+                        Button { pendingRemoval = preset } label: { ToolIcon(symbol: "trash") }
+                            .help("删除预设 " + preset.name)
                             .accessibilityLabel("删除预设 \(preset.name)")
                     }.buttonStyle(.borderless)
                 }

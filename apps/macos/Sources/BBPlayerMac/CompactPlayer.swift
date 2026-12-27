@@ -73,41 +73,42 @@ import SwiftUI
     func close() { panel?.close() }
 }
 
-private struct CompactPlayerView: View {
+struct CompactPlayerView: View {
     @Bindable var model: AppModel
     @State var pinned: Bool
     let setPinned: (Bool) -> Void
     let setExpanded: (Bool) -> Void
     @State private var expanded = false
     @Environment(\.colorScheme) private var scheme
+    private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
 
     var body: some View {
         let player = model.player
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 36, height: 36)
+                Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentTrack?.title ?? "播放队列为空").font(.headline).lineLimit(1)
                     Text(player.currentTrack?.artist ?? "从主窗口选择歌曲").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button { pinned.toggle(); setPinned(pinned) } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
-                    .accessibilityLabel(pinned ? "取消置顶" : "窗口置顶")
-                Button { model.reopenWindow?() } label: { Image(systemName: "macwindow") }.accessibilityLabel("打开主窗口")
-            }
+                Button { pinned.toggle(); setPinned(pinned) } label: { ToolIcon(symbol: pinned ? "pin.fill" : "pin") }
+                    .help(pinned ? "取消置顶" : "窗口置顶").accessibilityLabel(pinned ? "取消置顶" : "窗口置顶")
+                Button { model.reopenWindow?() } label: { ToolIcon(symbol: "macwindow") }.help("打开主窗口").accessibilityLabel("打开主窗口")
+            }.buttonStyle(.plain)
             PlaybackTimeline(model: model)
             HStack {
-                Button { player.previous() } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("上一首")
-                Button { player.toggle() } label: { Image(systemName: player.isPlaybackRequested ? "pause.fill" : "play.fill") }
-                    .accessibilityLabel(player.isPlaybackRequested ? "暂停" : "播放")
-                    .padding(5).foregroundStyle(.black).background(MD.accent, in: Circle())
-                Button { player.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("下一首")
+                Button { player.previous() } label: { ToolIcon(symbol: "backward.end.fill") }.help("上一首").accessibilityLabel("上一首")
+                Button { player.toggle() } label: { ToolIcon(symbol: player.isPlaybackRequested ? "pause.fill" : "play.fill") }
+                    .help(player.isPlaybackRequested ? "暂停" : "播放").accessibilityLabel(player.isPlaybackRequested ? "暂停" : "播放")
+                    .foregroundStyle(colors.ink).background(colors.accent, in: Circle())
+                Button { player.next() } label: { ToolIcon(symbol: "forward.end.fill") }.help("下一首").accessibilityLabel("下一首")
                 Spacer()
                 Image(systemName: "speaker.wave.2")
                 Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 80).accessibilityLabel("音量")
-                Button { expanded.toggle(); setExpanded(expanded) } label: { Image(systemName: "list.bullet") }
-                    .accessibilityLabel(expanded ? "收起播放队列" : "展开播放队列")
-            }.buttonStyle(.borderless)
+                Button { expanded.toggle(); setExpanded(expanded) } label: { ToolIcon(symbol: "list.bullet") }
+                    .help(expanded ? "收起播放队列" : "展开播放队列").accessibilityLabel(expanded ? "收起播放队列" : "展开播放队列")
+            }.buttonStyle(.plain)
             if expanded {
                 Divider()
                 ScrollViewReader { proxy in
@@ -129,8 +130,8 @@ private struct CompactPlayerView: View {
                 }
             }
         }
-        .padding(13).frame(width: 360, height: expanded ? 380 : 160, alignment: .topLeading)
-        .background(MD.surface(scheme))
+        .padding(13).frame(width: 360, height: expanded ? 380 : 160, alignment: .leading)
+        .background(colors.surface)
         .disabled(model.isRestoringLibrary)
     }
 }

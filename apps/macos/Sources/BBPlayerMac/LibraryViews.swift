@@ -23,13 +23,11 @@ struct QueueView: View {
                                 Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.buttonStyle(.plain)
-                        Menu {
+                        ActionMenu(title: "队列操作") {
                             Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
                             Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
                             Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
-                        } label: { RowMenuIcon() }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel("队列操作").help("队列操作")
+                        }
                     }.padding(.vertical, 4)
                 }.onMove { offsets, destination in
                     player.moveQueue(fromOffsets: offsets, toOffset: destination)
@@ -75,12 +73,12 @@ struct DownloadsView: View {
         if model.downloads.jobs.isEmpty { ContentUnavailableView("还没有下载", systemImage: "arrow.down.circle", description: Text("在歌曲菜单中选择「下载离线音频」。")) }
         else {
             ScrollView {
-                LazyVStack(spacing: 16) {
+                LazyVStack(spacing: 8) {
                     ForEach(DownloadManager.displayOrder(model.downloads.jobs)) { job in
                         HStack(spacing: 15) {
                             Artwork(url: job.track.coverURL).frame(width: 56, height: 56)
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(job.track.title).font(.headline).lineLimit(1)
+                                Text(job.track.title).font(.headline).lineLimit(1).help(job.track.title)
                                 if job.status == .downloading {
                                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                                         DownloadProgressDetails(job: job, speed: model.downloads.bytesPerSecond(for: job.id))
@@ -99,11 +97,34 @@ struct DownloadsView: View {
                             if job.status == .completed { Button("播放") { model.play(job.track) } }
                             else if job.status == .downloading || job.status == .queued { Button("暂停") { model.downloads.pause(job.id) } }
                             else { Button(job.status == .failed ? "重试" : "继续") { model.downloads.resume(job.id) } }
-                            Button(role: .destructive) { model.downloads.remove(job.id) } label: { Image(systemName: "trash") }
+                            ActionMenu(title: "下载操作") {
+                                Button("加入播放队列") { model.player.enqueue(job.track) }
+                                Divider()
+                                Button(job.status == .completed ? "删除下载文件" : "移除任务并清理未完成的下载", role: .destructive) {
+                                    model.downloads.remove(job.id)
+                                }
+                            }
                         }.padding(14).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 15))
                     }
                     if let error = model.downloads.errorMessage { Text(error).foregroundStyle(.red) }
-                }.padding(25)
+                }.padding(.horizontal, 20).padding(.vertical, 12)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Text("已完成 \(model.downloads.jobs.filter { $0.status == .completed }.count) / \(model.downloads.jobs.count)")
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    let failures = model.downloads.jobs.filter { $0.status == .failed }.count
+                    if failures > 0 {
+                        Text("失败 \(failures)").font(.callout.monospacedDigit()).foregroundStyle(.red)
+                    }
+                    Spacer()
+                    Button("全部暂停", systemImage: "pause") { model.downloads.pauseAll() }
+                        .disabled(!model.downloads.jobs.contains { $0.status == .queued || $0.status == .downloading })
+                    Button("继续全部", systemImage: "play") { model.downloads.resumeAll() }
+                        .disabled(!model.downloads.jobs.contains { $0.canResume })
+                        .help("继续已暂停的下载，并重试所有失败任务")
+                }
+                .padding(.horizontal, 20).padding(.vertical, 6)
             }
         }
     }
@@ -159,6 +180,7 @@ struct HistoryView: View {
     private func metric(_ label: String, value: String) -> some View { VStack(alignment: .leading, spacing: 7) { Text(value).font(.title.bold()); Text(label).font(.caption).foregroundStyle(.secondary) } }
 }
 struct Heatmap: View {
+    @Environment(\.playbackColors) private var colors
     let days: [String: Double]
     var selectedDate: Date?
     var select: (Date) -> Void = { _ in }
@@ -181,10 +203,10 @@ struct Heatmap: View {
                             let index = week * 7 + weekday - leading
                             if (0..<365).contains(index), let date = calendar.date(byAdding: .day, value: index, to: start) {
                                 let seconds = days[formatter.string(from: date)] ?? 0
-                                let color = seconds > 0 ? MD.accent.opacity(0.25 + min(0.75, seconds / 7200)) : Color.secondary.opacity(0.12)
+                                let color = seconds > 0 ? colors.accent.opacity(0.25 + min(0.75, seconds / 7200)) : Color.secondary.opacity(0.12)
                                 Button { select(date) } label: {
                                     RoundedRectangle(cornerRadius: 2).fill(color)
-                                        .overlay { if let selectedDate, calendar.isDate(date, inSameDayAs: selectedDate) { RoundedRectangle(cornerRadius: 2).stroke(MD.accent, lineWidth: 2) } }
+                                        .overlay { if let selectedDate, calendar.isDate(date, inSameDayAs: selectedDate) { RoundedRectangle(cornerRadius: 2).stroke(colors.accent, lineWidth: 2) } }
                                 }.buttonStyle(.plain).frame(width: width, height: 10)
                                     .help("\(formatter.string(from: date)) · 收听 \(Int(seconds / 60)) 分钟")
                                     .accessibilityLabel("\(formatter.string(from: date))，收听 \(Int(seconds / 60)) 分钟")
@@ -332,9 +354,12 @@ struct SelectableTrackList: View {
     var selectionScope = ""
     let play: (Track) -> Void
     var editLocal: ((Track) -> Void)?
+    var playlist: Playlist?
+    var onCoverVisible: ((Bool) -> Void)?
+    var onEnd: (() -> Void)?
     @State private var selection: Set<String> = []
     @State private var replacement: TrackReplacement?
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.playbackColors) private var colors
 
     var body: some View {
         VStack(spacing: 0) {
@@ -347,8 +372,15 @@ struct SelectableTrackList: View {
                 }.padding(.horizontal, 20).padding(.vertical, 6)
             }
             List(selection: $selection) {
+                if let playlist {
+                    PlaylistCover(playlist: playlist, fallback: tracks.first?.coverURL)
+                        .selectionDisabled().listRowSeparator(.hidden)
+                        .onAppear { onCoverVisible?(true) }
+                        .onDisappear { onCoverVisible?(false) }
+                }
                 ForEach(tracks) { track in
                     trackLabel(track).tag(track.id)
+                        .onAppear { if track.id == tracks.last?.id { onEnd?() } }
                 }
             }
             .listStyle(.plain)
@@ -368,7 +400,7 @@ struct SelectableTrackList: View {
 
     private func trackLabel(_ track: Track) -> some View {
         HStack(spacing: 10) {
-            Artwork(url: track.coverURL, radius: 5).frame(width: 30, height: 30)
+            Artwork(url: track.coverURL, radius: 5).frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title).font(.body.weight(.medium)).lineLimit(1).help(track.title)
                 Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -376,10 +408,11 @@ struct SelectableTrackList: View {
             Spacer(minLength: 10)
             if track.id == model.player.currentTrack?.id {
                 Image(systemName: "speaker.wave.2.fill")
-                    .foregroundStyle(MD.controlAccent(scheme)).accessibilityLabel("正在播放")
+                    .foregroundStyle(colors.accent).accessibilityLabel("正在播放")
             }
             Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }.padding(.vertical, 2)
+            ActionMenu(title: "歌曲操作") { actions([track]) }
+        }.padding(.vertical, 5)
     }
 
     private func selected(_ ids: Set<String>) -> [Track] {
@@ -402,7 +435,7 @@ struct SelectableTrackList: View {
                 }
             }.disabled(model.localPlaylists.isEmpty)
             let downloadable = selected.filter { $0.source == "bilibili" }
-            if !downloadable.isEmpty {
+            if !downloadable.isEmpty && !model.showingDownloads {
                 Button("下载离线音频") { model.download(downloadable) }
             }
             if selected.count == 1, let track = selected.first { trackActions(track) }
@@ -447,21 +480,11 @@ private struct TrackReplacement: Identifiable {
     let id: UUID
     let track: Track
 }
-private struct RowMenuIcon: View {
-    var body: some View {
-        Image(systemName: "ellipsis.circle")
-            .font(.system(size: 17))
-            .foregroundStyle(.secondary)
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-    }
-}
-
 struct TrackRow: View {
     @Bindable var model: AppModel
     let track: Track
     let index: Int
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.playbackColors) private var colors
     @State private var hovered = false
     @State private var replacementSongID: UUID?
     @State private var liked = false
@@ -472,11 +495,9 @@ struct TrackRow: View {
             VStack(alignment: .leading, spacing: 5) { Text(track.title).font(.system(size: 13, weight: .medium)).lineLimit(1); Text(track.artist.nonEmpty ?? track.bvid).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             Spacer(minLength: 10)
             Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Menu { actions } label: { RowMenuIcon() }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("更多操作").help("更多操作")
+            ActionMenu { actions }
         }.padding(.horizontal, 10).padding(.vertical, 8)
-            .background(hovered ? MD.surface(scheme) : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .background(hovered ? colors.surface : .clear, in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle()).onTapGesture(count: 2) { model.play(track) }.onHover { hovered = $0 }.contextMenu { actions }
             .onAppear { liked = (try? model.database.isLiked(trackID: track.id)) ?? false }
             .sheet(isPresented: Binding(get: { replacementSongID != nil }, set: { if !$0 { replacementSongID = nil } }), onDismiss: { model.player.endPreview() }) {
@@ -507,5 +528,35 @@ struct TrackRow: View {
             Button("在歌单中上移") { move(in: playlist, forward: false) }
             Button("在歌单中下移") { move(in: playlist, forward: true) }
             Button("从歌单移除", role: .destructive) { model.remove(track, from: playlist) } }
+    }
+}
+
+struct PlaylistCover: View {
+    let playlist: Playlist
+    var fallback: URL?
+    @Environment(\.playbackColors) private var colors
+    @State private var expanded = false
+
+    var body: some View {
+        HStack(spacing: 20) {
+            Artwork(url: playlist.coverURL ?? fallback, radius: 16)
+                .frame(width: 128, height: 128).shadow(color: .black.opacity(0.15), radius: 7, y: 3)
+            VStack(alignment: .leading, spacing: 9) {
+                Text(playlist.kind == "downloads" ? "离线音乐" : playlist.kind == "local" ? "我的歌单" : "B 站")
+                    .font(.subheadline.bold()).foregroundStyle(colors.accent)
+                Text(playlist.title).font(.title.bold()).lineLimit(2).help(playlist.title)
+                if let text = playlist.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    Button { expanded.toggle() } label: {
+                        Text(text).lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                    }.buttonStyle(.plain).help(expanded ? "收起简介" : "展开简介")
+                }
+                Text("\(playlist.count) 首").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }.padding(16).background(LinearGradient(colors: [colors.surface, colors.backdrop],
+                                                startPoint: .topLeading, endPoint: .bottomTrailing),
+                                  in: RoundedRectangle(cornerRadius: 19))
+        .padding(.horizontal, 8).padding(.bottom, 10)
     }
 }

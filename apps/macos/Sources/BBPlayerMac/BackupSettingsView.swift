@@ -22,12 +22,15 @@ struct BackupSettingsView: View {
             HStack {
                 Button("导出资料备份…") { export() }
                 Button("选择备份并检查…") { inspect() }
-                Button("合并导入…") { inspect(merge: true) }
-                Button("打开自动备份文件夹") {
-                    do {
-                        try FileManager.default.createDirectory(at: model.backups.directory, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(model.backups.directory)
-                    } catch { status = error.localizedDescription }
+                Spacer()
+                ActionMenu(title: "更多备份操作") {
+                    Button("合并导入…") { inspect(merge: true) }
+                    Button("打开自动备份文件夹") {
+                        do {
+                            try FileManager.default.createDirectory(at: model.backups.directory, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(model.backups.directory)
+                        } catch { status = error.localizedDescription }
+                    }
                 }
             }.disabled(working)
             if working && !restoring { ProgressView("正在检查资料…") }

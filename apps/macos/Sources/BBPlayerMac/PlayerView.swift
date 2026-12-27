@@ -6,16 +6,29 @@ struct PlayerView: View {
     @Bindable var model: AppModel
     @State private var showPlaybackStatus = false
     @AppStorage("danmaku-enabled") private var danmakuEnabled = false
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.playbackColors) private var colors
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
                                  animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying)
-                HStack(spacing: 30) {
-                    VStack(spacing: 10) {
-                        Artwork(url: model.player.currentTrack?.coverURL, radius: 24).aspectRatio(1, contentMode: .fit).frame(width: min(260, max(90, min(geo.size.width * 0.35, geo.size.height - 175)))).shadow(color: .black.opacity(0.12), radius: 20, y: 10)
-                        VStack(spacing: 7) { Text(model.player.currentTrack?.title ?? "选择一首歌").font(.title3.bold()).lineLimit(2); Text(model.player.currentTrack?.artist ?? "BBPlayer").foregroundStyle(.secondary).lineLimit(1) }.multilineTextAlignment(.center)
+                let compact = geo.size.width < 660 || geo.size.height < 340
+                let layout = compact ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 30))
+                layout {
+                    VStack(spacing: compact ? 4 : 10) {
+                        if compact {
+                            HStack(spacing: 12) {
+                                Artwork(url: model.player.currentTrack?.coverURL, radius: 10).frame(width: 60, height: 60)
+                                VStack(alignment: .leading) {
+                                    Text(model.player.currentTrack?.title ?? "选择一首歌").font(.headline).lineLimit(1)
+                                    Text(model.player.currentTrack?.artist ?? "BBPlayer").foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                        } else {
+                            Artwork(url: model.player.currentTrack?.coverURL, radius: 24).aspectRatio(1, contentMode: .fit).frame(width: min(260, max(90, min(geo.size.width * 0.35, geo.size.height - 235)))).shadow(color: .black.opacity(0.12), radius: 20, y: 10)
+                            VStack(spacing: 7) { Text(model.player.currentTrack?.title ?? "选择一首歌").font(.title3.bold()).lineLimit(2); Text(model.player.currentTrack?.artist ?? "BBPlayer").foregroundStyle(.secondary).lineLimit(1) }.multilineTextAlignment(.center)
+                        }
                         if let info = model.player.streamInfo { Text(info.summary).font(.caption).foregroundStyle(.secondary).help("当前实际选用的音轨规格") }
                         if model.player.currentTrack != nil {
                             Button("播放状态", systemImage: "waveform") { showPlaybackStatus = true }
@@ -26,29 +39,32 @@ struct PlayerView: View {
                                         .frame(width: 370, height: 310)
                                 }
                         }
-                        if model.player.preferences.spectrum {
+                        if model.player.preferences.spectrum && !compact {
                             Canvas { context, size in
                                 let bars = model.player.spectrum
                                 for i in bars.indices {
                                     let width = size.width / CGFloat(bars.count)
                                     let height = max(2, CGFloat(bars[i]) * size.height)
-                                    context.fill(Path(roundedRect: CGRect(x: CGFloat(i) * width, y: size.height - height, width: max(1, width - 2), height: height), cornerRadius: 2), with: .color(MD.accent.opacity(0.75)))
+                                    context.fill(Path(roundedRect: CGRect(x: CGFloat(i) * width, y: size.height - height, width: max(1, width - 2), height: height), cornerRadius: 2), with: .color(colors.accent.opacity(0.75)))
                                 }
                             }.frame(height: 24).accessibilityLabel("实时音频频谱")
                         }
                         HStack {
-                            Menu("\(model.player.snapshot.rate, specifier: "%.2g")×") { ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { rate in Button("\(rate, specifier: "%.2g")×") { model.player.setRate(rate) } } }
+                            Menu("\(model.player.snapshot.rate, specifier: "%.3g")×") { ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { rate in Button("\(rate, specifier: "%.3g")×") { model.player.setRate(rate) } } }
                             Menu { Button("取消定时") { model.player.setSleepTimer(minutes: nil) }; ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in Button("\(minutes) 分钟后停止") { model.player.setSleepTimer(minutes: Double(minutes)) } } } label: { Label(model.player.sleepEnd == nil ? "定时" : "已定时", systemImage: "moon.zzz") }
                             if !model.player.chapters.isEmpty { Menu("章节") { ForEach(Array(model.player.chapters.enumerated()), id: \.offset) { _, chapter in Button(chapter.title) { model.player.seek(to: chapter.start) } } } }
-                        }.menuStyle(.borderlessButton)
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(colors.surface, in: Capsule())
                         if let message = model.player.errorMessage { Text(message).font(.caption).foregroundStyle(.red).lineLimit(3) }
-                    }.frame(width: min(350, geo.size.width * 0.46))
-                    LyricsPanel(model: model, spacious: true)
+                    }.frame(width: compact ? nil : min(350, geo.size.width * 0.46))
+                    LyricsPanel(model: model, spacious: !compact)
                         .frame(maxWidth: .infinity)
                 }.padding(.horizontal, 18).padding(.vertical, 12)
                 if danmakuEnabled && model.mainWindowVisible { DanmakuOverlay(model: model) }
             }
-        }.overlay(alignment: .topTrailing) { DanmakuControls().padding(10) }
+        }
     }
 }
 
@@ -68,10 +84,14 @@ struct LyricsPanel: View {
                     showMatch = true
                 }.disabled(model.player.currentTrack == nil)
                 Spacer()
-                Button("−0.1s") { model.adjustLyricOffset(-0.1) }.accessibilityLabel("歌词偏移减 0.1 秒")
-                Text("\(model.player.lyrics.offset + model.player.preferences.lyricOffset, specifier: "%+.1f")s")
-                    .font(.caption.monospacedDigit())
-                Button("+0.1s") { model.adjustLyricOffset(0.1) }.accessibilityLabel("歌词偏移加 0.1 秒")
+                HStack(spacing: 2) {
+                    Button { model.adjustLyricOffset(-0.1) } label: { ToolIcon(symbol: "minus") }
+                        .help("歌词偏移减 0.1 秒").accessibilityLabel("歌词偏移减 0.1 秒")
+                    Text("\(model.player.lyrics.offset + model.player.preferences.lyricOffset, specifier: "%+.1f")s")
+                        .font(.caption.monospacedDigit())
+                    Button { model.adjustLyricOffset(0.1) } label: { ToolIcon(symbol: "plus") }
+                        .help("歌词偏移加 0.1 秒").accessibilityLabel("歌词偏移加 0.1 秒")
+                }.background(.primary.opacity(0.06), in: Capsule())
             }
             .buttonStyle(.borderless).padding(10)
             .disabled(model.player.currentTrack == nil)
@@ -206,6 +226,7 @@ struct LyricScrollView: View {
 }
 
 struct WordLine: View {
+    @Environment(\.playbackColors) private var colors
     let line: LyricLine
     let position: Double
     let active: Bool
@@ -224,7 +245,7 @@ struct WordLine: View {
         if fraction >= 1 { return .primary }
         let pending = Color.secondary.opacity(0.55)
         if fraction <= 0 { return pending }
-        let highlight = accent ? MD.controlAccent(scheme) : Color.primary
+        let highlight = accent ? colors.accent : Color.primary
         if #available(macOS 15, *) { return pending.mix(with: highlight, by: fraction) }
         return highlight.opacity(0.55 + 0.45 * fraction)
     }
@@ -240,6 +261,9 @@ enum PlaybackPanel: Hashable {
 struct PlaybackBar<PanelContent: View>: View {
     @Bindable var model: AppModel
     let panel: PlaybackPanel?
+    @Environment(\.playbackColors) private var colors
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    let centerWidth: CGFloat
     let inlinePanel: Bool
     let panelFocus: FocusState<PlaybackPanel?>.Binding
     let toggle: (PlaybackPanel) -> Void
@@ -261,7 +285,7 @@ struct PlaybackBar<PanelContent: View>: View {
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(minWidth: 130, idealWidth: 210, maxWidth: 300)
+            .frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
             .help("正在播放")
             .accessibilityLabel("正在播放：\(player.currentTrack?.title ?? "无歌曲")")
 
@@ -280,17 +304,23 @@ struct PlaybackBar<PanelContent: View>: View {
                     }
                 }.disabled(player.currentTrack == nil)
                 PlaybackTimeline(model: model)
-            }.frame(minWidth: 240, maxWidth: 600)
+            }.frame(width: centerWidth)
 
             HStack(spacing: 6) {
                 Image(systemName: "speaker.wave.2").foregroundStyle(.secondary).accessibilityHidden(true)
                 Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 68).accessibilityLabel("音量")
                 panelButton(.lyrics).disabled(model.showPlayer)
                 panelButton(.queue)
-            }
+            }.frame(minWidth: 190, maxWidth: .infinity, alignment: .trailing)
         }
         .frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 8)
-        .background(MD.surface(scheme))
+         .background {
+            Capsule().fill(.regularMaterial)
+                .overlay(Capsule().fill(colors.surface.opacity(opaque ? 1 : 0.68)))
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.09)))
+                .shadow(color: .black.opacity(0.12), radius: 9, y: 3)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
     }
 
     private var repeatLabel: String {
@@ -305,7 +335,7 @@ struct PlaybackBar<PanelContent: View>: View {
         Button { toggle(item) } label: {
             Image(systemName: item.symbol)
                 .frame(width: 32, height: 32)
-                .background(panel == item ? MD.container(scheme) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(panel == item ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focused(panelFocus, equals: item)
@@ -362,6 +392,7 @@ struct PlaybackTimeline: View {
 }
 
 private struct PlaybackBackdrop: View {
+    @Environment(\.playbackColors) private var colors
     let url: URL?
     let animated: Bool
     @State private var image: NSImage?
@@ -371,7 +402,7 @@ private struct PlaybackBackdrop: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                MD.background(scheme)
+                colors.backdrop
                 if let image {
                     Image(nsImage: image).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -381,7 +412,7 @@ private struct PlaybackBackdrop: View {
                 if animated && !reduceMotion {
                     TimelineView(.animation(minimumInterval: 1 / 12)) { frame in
                         let position = 0.5 + 0.23 * sin(frame.date.timeIntervalSinceReferenceDate / 6)
-                        RadialGradient(colors: [MD.accent.opacity(0.14), .clear], center: UnitPoint(x: position, y: 0.5),
+                        RadialGradient(colors: [colors.accent.opacity(0.14), .clear], center: UnitPoint(x: position, y: 0.5),
                                        startRadius: 8, endRadius: 380)
                     }
                 }

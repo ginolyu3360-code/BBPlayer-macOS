@@ -16,7 +16,8 @@ struct DanmakuControls: View {
                 Picker("密度", selection: $density) { Text("稀疏").tag(1); Text("适中").tag(3); Text("密集").tag(6) }
                 Picker("覆盖区域", selection: $region) { Text("上方三分之一").tag(0); Text("上半区").tag(1); Text("整个播放器").tag(2) }
                 Picker("不透明度", selection: $opacity) { Text("40%").tag(0.4); Text("70%").tag(0.7); Text("100%").tag(1.0) }
-            } label: { Image(systemName: "slider.horizontal.3") }.help("弹幕设置")
+            } label: { ToolIcon(symbol: "slider.horizontal.3") }
+            .menuIndicator(.hidden).fixedSize().help("弹幕设置").accessibilityLabel("弹幕设置")
         }.font(.caption).buttonStyle(.borderless).menuStyle(.borderlessButton)
     }
 }

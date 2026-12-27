@@ -83,12 +83,32 @@ struct BilibiliCredentialAccess {
     private let biliCredentials: BilibiliCredentialAccess
     private static let suppressAccountRestore = "suppress-bilibili-account-restore"
     var openedPlaylist: Playlist?
+    var showingDownloads: Bool { openedPlaylist?.kind == "downloads" }
+    var downloadedPlaylist: Playlist {
+        let offline = downloads.completedTracks
+        return Playlist(id: "system:downloads", title: "已下载", count: offline.count,
+                        coverURL: offline.first?.coverURL, kind: "downloads")
+    }
+    var libraryPlaylists: [Playlist] {
+        downloads.completedTracks.isEmpty ? localPlaylists : [downloadedPlaylist] + localPlaylists
+    }
+    var displayedPlaylist: Playlist? { showingDownloads ? downloadedPlaylist : openedPlaylist }
+    var displayedTracks: [Track] {
+        guard showingDownloads else { return tracks }
+        let term = playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offline = downloads.completedTracks
+        return playlistSort.ordered(term.isEmpty ? offline : offline.filter {
+            ($0.title + " " + $0.artist).localizedCaseInsensitiveContains(term)
+        })
+    }
     var deletedPlaylist: Playlist?
     var page = 1
     var hasMore = false
     var busy = false
     var isRestoringLibrary = false
     var localFilesRevision = 0
+    var playbackHue = PlaybackColors().hue
+    var notice: String?
     var message: String?
     var lyricMessage: String?
     var showPlayer = false
@@ -282,6 +302,12 @@ struct BilibiliCredentialAccess {
         guard !isRestoringLibrary else { return }
         routeTask?.cancel(); let token = UUID(); routeID = token; busy = true
         searchError = nil
+        if showingDownloads {
+            following = []
+            busy = false
+            hasMore = false
+            return
+        }
         let sort = playlistSort
         let sortedLocalPlaylist = openedPlaylist?.kind == "local" && sort != .manual
         if !more { page = 1 }
@@ -301,6 +327,13 @@ struct BilibiliCredentialAccess {
                         }.value
                     } else if playlist.kind == "local" {
                         resultTracks = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery, limit: 100, offset: (requestedPage - 1) * 100)
+                    } else if playlist.kind == "favorite" {
+                        let contents = try await api.favoriteContents(playlist)
+                        try Task.checkCancellation()
+                        guard routeID == token else { return }
+                        resultTracks = contents.tracks
+                        openedPlaylist?.summary = contents.summary
+                        openedPlaylist?.count = resultTracks.count
                     } else { resultTracks = try await api.remoteTracks(playlist, page: requestedPage) }
                 } else {
                     switch destination {
@@ -343,7 +376,12 @@ struct BilibiliCredentialAccess {
                 let threshold = followedUploader != nil ? 30 : section == .search && searchLocal ? 100 : openedPlaylist?.kind == "local" || [.history, .profile].contains(destination) ? 100 : destination == .following ? 50 : 20
                 hasMore = ![.home, .multipart, .watchLater, .favorites, .playlists].contains(destination) && max(resultTracks.count, resultPlaylists.count, resultFollowing.count) >= threshold
                 if openedPlaylist?.kind == "local" { hasMore = !sortedLocalPlaylist && resultTracks.count == 100 }
+                if openedPlaylist?.kind == "favorite" { hasMore = false }
                 localPlaylists = try database.playlists()
+                if let opened = openedPlaylist, opened.kind == "local",
+                   let current = localPlaylists.first(where: { $0.id == opened.id }) {
+                    openedPlaylist = current
+                }
             } catch is CancellationError { }
             catch {
                 guard routeID == token else { return }
@@ -364,13 +402,13 @@ struct BilibiliCredentialAccess {
     }
     func open(_ playlist: Playlist) {
         guard !isRestoringLibrary else { return }
-        playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1
-        playlistSort = (playlist.kind == "local" ? playlistSortDefaults.string(forKey: "playlist-view-order." + playlist.id) : nil)
+        playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1; hasMore = false
+        playlistSort = (playlist.kind == "local" || showingDownloads ? playlistSortDefaults.string(forKey: "playlist-view-order." + playlist.id) : nil)
             .flatMap(PlaylistSortOrder.init(rawValue:)) ?? .manual
         loadSection()
     }
     func setPlaylistSort(_ sort: PlaylistSortOrder) {
-        guard !isRestoringLibrary, let playlist = openedPlaylist, playlist.kind == "local", playlistSort != sort else { return }
+        guard !isRestoringLibrary, let playlist = openedPlaylist, playlist.kind == "local" || showingDownloads, playlistSort != sort else { return }
         playlistSort = sort
         let key = "playlist-view-order." + playlist.id
         if sort == .manual { playlistSortDefaults.removeObject(forKey: key) }
@@ -389,7 +427,8 @@ struct BilibiliCredentialAccess {
             } catch { message = error.localizedDescription }
             return
         }
-        if let index = tracks.firstIndex(where: { $0.id == track.id }) { player.setQueue(tracks, index: index) }
+        let visible = displayedTracks
+        if let index = visible.firstIndex(where: { $0.id == track.id }) { player.setQueue(visible, index: index) }
         else { player.setQueue([track]) }
     }
     func collectionTracks() throws -> [Track] {
@@ -401,7 +440,7 @@ struct BilibiliCredentialAccess {
             }
             return try database.playlistTracks(playlistID: playlist.id, query: playlistQuery)
         }
-        return tracks
+        return displayedTracks
     }
     func playCollection() {
         do { let all = try collectionTracks(); if !all.isEmpty { player.setQueue(all) } }
@@ -424,7 +463,7 @@ struct BilibiliCredentialAccess {
         } catch { message = error.localizedDescription }
     }
     func enqueueCollection() {
-        do { let added = player.enqueue(try collectionTracks()); message = "已加入队列 \(added) 首歌曲，已跳过重复项。" }
+        do { let added = player.enqueue(try collectionTracks()); notice = "已加入队列 \(added) 首歌曲，已跳过重复项。" }
         catch { message = error.localizedDescription }
     }
     func downloadCollection() {
@@ -435,16 +474,16 @@ struct BilibiliCredentialAccess {
         downloads.add(tracks, quality: player.preferences.audioQuality ?? .aac)
     }
     func selectHistoryDate(_ date: Date?) { guard !isRestoringLibrary else { return }; historyDate = date; historyEvents = []; tracks = []; loadSection() }
-    func createPlaylist(_ title: String) {
+    func createPlaylist(_ title: String, summary: String? = nil) {
         guard !isRestoringLibrary else { return }
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        do { try database.savePlaylist(Playlist(title: title), tracks: []); localPlaylists = try database.playlists(); if section == .playlists { loadSection() } }
+        do { try database.savePlaylist(Playlist(title: title, summary: summary), tracks: []); localPlaylists = try database.playlists(); if section == .playlists { loadSection() } }
         catch { message = error.localizedDescription }
     }
-    func renamePlaylist(_ playlist: Playlist, title: String) {
+    func renamePlaylist(_ playlist: Playlist, title: String, summary: String? = nil) {
         guard !isRestoringLibrary else { return }
         do {
-            try database.renamePlaylist(playlist.id, title: title)
+            try database.renamePlaylist(playlist.id, title: title, summary: summary)
             localPlaylists = try database.playlists()
             if openedPlaylist?.id == playlist.id {
                 openedPlaylist = localPlaylists.first { $0.id == playlist.id }
@@ -457,7 +496,7 @@ struct BilibiliCredentialAccess {
     }
     func add(_ tracks: [Track], to playlist: Playlist) {
         guard !isRestoringLibrary else { return }
-        do { try database.append(tracks, to: playlist.id); localPlaylists = try database.playlists(); if openedPlaylist?.id == playlist.id { loadSection() } }
+        do { try database.append(tracks, to: playlist.id); notice = "已添加到「\(playlist.title)」"; localPlaylists = try database.playlists(); if openedPlaylist?.id == playlist.id { loadSection() } }
         catch { message = error.localizedDescription }
     }
     func deletePlaylist(_ playlist: Playlist) {
@@ -720,7 +759,7 @@ struct BilibiliCredentialAccess {
     }
     func editLocalAudio(_ track: Track) -> Bool {
         guard !isRestoringLibrary, track.source == "local" else { return false }
-        do { try database.saveLocalTrack(track, protectingExisting: true); localFilesRevision += 1; message = "歌曲资料已更新，原音频文件未改动。"; loadSection(); return true }
+        do { try database.saveLocalTrack(track, protectingExisting: true); localFilesRevision += 1; notice = "歌曲资料已更新，原音频文件未改动。"; loadSection(); return true }
         catch { message = "资料未保存：" + error.localizedDescription; return false }
     }
     func chooseLocalAudio(relinking original: Track? = nil) {

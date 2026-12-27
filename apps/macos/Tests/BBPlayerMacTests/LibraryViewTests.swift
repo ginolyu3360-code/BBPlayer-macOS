@@ -17,6 +17,104 @@ final class LibraryViewTests: XCTestCase {
         try renderView(details.padding(10), name: "download-rate", size: CGSize(width: 240, height: 80))
     }
 
+    @MainActor func testDownloadedPlaylistIsLiveAndSeparateFromUserPlaylists() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("downloads")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let db = try LibraryDatabase(url: root.appendingPathComponent("library.sqlite"))
+        let cover = root.appendingPathComponent("wide.png")
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 160, pixelsHigh: 90,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let bytes = try XCTUnwrap(bitmap.bitmapData)
+        for offset in stride(from: 0, to: bitmap.bytesPerRow * 90, by: 4) {
+            bytes[offset] = 26; bytes[offset+1] = 125; bytes[offset+2] = 168; bytes[offset+3] = 255
+        }
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: cover)
+        let song = Track(bvid: "saved", title: "海上来信 · A Song Across the Ocean", coverURL: cover)
+        var done = DownloadJob(track: song)
+        done.received = 16; done.total = 16
+        try Data(repeating: 0, count: 16).write(to: folder.appendingPathComponent(WBI.md5(Data(song.id.utf8)) + ".m4a"))
+        var failed = DownloadJob(track: Track(bvid: "missing", title: "尚未下载", coverURL: cover))
+        failed.status = .failed
+        try db.saveState([done, failed], key: "downloads")
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        model.navigate(.downloads)
+        await settle(model)
+        let host = NSHostingView(rootView: RootView(model: model))
+        host.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
+        host.appearance = NSAppearance(named: .aqua)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        let capture = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        let scale = Int(window.backingScaleFactor)
+        let context = try XCTUnwrap(CGContext(data: nil, width: capture.pixelsWide, height: capture.pixelsHigh,
+            bitsPerComponent: 8, bytesPerRow: capture.pixelsWide * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let pixels = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+        var blueColumns = Set<Int>()
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+            host.cacheDisplay(in: host.bounds, to: capture)
+            context.draw(try XCTUnwrap(capture.cgImage), in: CGRect(x: 0, y: 0, width: capture.pixelsWide, height: capture.pixelsHigh))
+            for y in stride(from: 0, to: capture.pixelsHigh, by: 10 * scale) {
+                for x in stride(from: 0, to: capture.pixelsWide, by: scale) {
+                    let offset = y * context.bytesPerRow + 4 * x
+                    if pixels[offset] < 60 && pixels[offset + 1] > 90 && pixels[offset + 2] > 140 {
+                        blueColumns.insert(x)
+                    }
+                }
+            }
+            if !blueColumns.isEmpty { break }
+        }
+        XCTAssertTrue((52...56).contains(blueColumns.count), "Expected 56-point artwork, got \(blueColumns.count)")
+        if let output = ProcessInfo.processInfo.environment["BBPLAYER_QA_SHOTS"] {
+            let directory = URL(fileURLWithPath: output)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try XCTUnwrap(capture.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("wide-download.png"))
+        }
+        let playlist = try XCTUnwrap(model.libraryPlaylists.first)
+        XCTAssertEqual(playlist.title, "已下载")
+        XCTAssertEqual(playlist.count, 1)
+        XCTAssertTrue(model.localPlaylists.isEmpty)
+        model.openLocalPlaylist(playlist)
+        XCTAssertEqual(try model.collectionTracks(), [song])
+        model.playlistQuery = "missing"
+        XCTAssertTrue(model.displayedTracks.isEmpty)
+        model.playlistQuery = ""
+        model.downloads.remove(song.id)
+        XCTAssertTrue(try model.collectionTracks().isEmpty)
+        XCTAssertEqual(model.displayedPlaylist?.count, 0)
+        XCTAssertTrue(model.libraryPlaylists.isEmpty)
+    }
+
+    @MainActor func testArtworkHueAndNeutralFallback() async throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        for neutral in [false, true] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let bytes = try XCTUnwrap(bitmap.bitmapData)
+            for offset in stride(from: 0, to: bitmap.bytesPerRow * 4, by: 4) {
+                bytes[offset] = neutral ? 255 : 0
+                bytes[offset + 1] = neutral ? 255 : 0
+                bytes[offset + 2] = 255
+                bytes[offset + 3] = 255
+            }
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            let hue = try await ArtworkLoader.shared.hue(for: url)
+            if neutral { XCTAssertNil(hue) }
+            else { XCTAssertEqual(try XCTUnwrap(hue), 2.0 / 3, accuracy: 0.04) }
+        }
+    }
+
     @MainActor func testPlaylistSortAppliesToAllPagesAndPlaybackWithoutChangingStoredOrder() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -68,7 +166,7 @@ final class LibraryViewTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let model = try AppModel(dataRoot: root)
         defer { model.shutdown() }
-        let playlist = Playlist(title: "测试歌单 · Library")
+        let playlist = Playlist(title: "测试歌单 · Library", summary: "收藏的音乐与现场录音")
         let tracks = (0..<205).map { Track(bvid: "fixture\($0)", title: "测试歌曲 \($0)", artist: "Test artist", duration: 180) }
         try model.database.savePlaylist(playlist, tracks: tracks)
         try model.database.checkpointHistory(id: "today", track: tracks[0], started: Date(), listened: 95, completed: false)
@@ -77,6 +175,8 @@ final class LibraryViewTests: XCTestCase {
         await settle(model)
         XCTAssertEqual(model.tracks.count, 100)
         XCTAssertEqual(try model.collectionTracks().count, 205)
+        XCTAssertEqual(model.openedPlaylist?.count, 205)
+        model.playbackHue = 0.55
         try render(model, name: "playlist")
         model.playlistQuery = "测试歌曲 204"
         model.loadSection()
@@ -192,6 +292,14 @@ final class LibraryViewTests: XCTestCase {
         await settle(model)
         XCTAssertEqual(model.tracks.map(\.title), [longTitle])
         model.player.preferences.appearance = "light"
+        model.navigate(.localFiles)
+        await settle(model)
+        try render(model, name: "local-empty", size: CGSize(width: 900, height: 600))
+        model.openLocalPlaylist(try XCTUnwrap(model.localPlaylists.first))
+        await settle(model)
+        try render(model, name: "playlist-narrow", size: CGSize(width: 900, height: 600))
+        model.navigate(.home)
+        await settle(model)
         try render(model, name: "home-light-900", size: CGSize(width: 900, height: 600))
         model.playbackPanel = .queue
         try render(model, name: "queue-light-1120", size: CGSize(width: 1120, height: 740))
@@ -201,11 +309,19 @@ final class LibraryViewTests: XCTestCase {
         model.playbackPanel = nil
         model.showPlayer = true
         model.player.preferences.appearance = "dark"
+        model.playbackPanel = .queue
+        try render(model, name: "compact-queue", size: CGSize(width: 1120, height: 740))
+        try renderView(CompactPlayerView(model: model, pinned: true, setPinned: { _ in }, setExpanded: { _ in }),
+                       name: "mini-player", size: CGSize(width: 360, height: 160))
+        model.playbackPanel = nil
+        try render(model, name: "playing-short", size: CGSize(width: 980, height: 600))
         try render(model, name: "playing-dark-1440", size: CGSize(width: 1440, height: 900))
         model.showPlayer = false
         XCTAssertEqual(model.section, .home)
         XCTAssertEqual(model.player.position, 51)
         try renderView(SettingsView(model: model), name: "settings", size: CGSize(width: 680, height: 530))
+        try renderView(Form { BackupSettingsView(model: model) }.formStyle(.grouped),
+                       name: "backup-actions", size: CGSize(width: 680, height: 400))
         XCTAssertEqual(try Data(contentsOf: legacyTheme), legacyContent)
     }
 
@@ -311,33 +427,47 @@ final class LibraryViewTests: XCTestCase {
     @MainActor func testSidebarClickSelectsTheVisibleRow() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "sidebar-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
         let model = try AppModel(dataRoot: root)
         defer { model.shutdown() }
         let size = CGRect(x: 0, y: 0, width: 900, height: 600)
         let window = NSWindow(contentRect: size, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: RootView(model: model))
+        let host = NSHostingView(rootView: RootView(model: model).defaultAppStorage(defaults))
         window.contentView = host
         defer { window.orderOut(nil); window.contentView = nil }
         window.makeKeyAndOrderFront(nil)
         host.layoutSubtreeIfNeeded()
         await settle(model)
+        func click(x: CGFloat, offset: CGFloat) async throws {
+            let pointY = host.isFlipped ? offset : host.bounds.height - offset
+            let point = host.convert(CGPoint(x: x, y: pointY), to: nil)
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await click(x: 155, offset: 86)
+        XCTAssertEqual(model.section, .playlists)
+        try await click(x: 155, offset: 60)
+        XCTAssertEqual(defaults.object(forKey: "sidebar-library-expanded") as? Bool, false)
+        XCTAssertEqual(model.section, .playlists)
+        try await click(x: 30, offset: 60)
+        XCTAssertEqual(defaults.object(forKey: "sidebar-library-expanded") as? Bool, true)
         let rowTopOffsets: [(CGFloat, LibrarySection)] = [(86, .playlists), (118, .localFiles), (150, .downloads), (182, .history)]
         for width: CGFloat in [900, 1120] {
             model.playbackPanel = width >= 1100 ? .queue : nil
             window.setContentSize(CGSize(width: width, height: 600))
             host.layoutSubtreeIfNeeded()
             for (offset, section) in rowTopOffsets {
-                let x: CGFloat = section == .downloads ? 30 : 155
-                let pointY = host.isFlipped ? offset : host.bounds.height - offset
-                let point = host.convert(CGPoint(x: x, y: pointY), to: nil)
-                for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-                    window.sendEvent(event)
-                }
-                try await Task.sleep(for: .milliseconds(20))
+                try await click(x: section == .downloads ? 30 : 155, offset: offset)
                 XCTAssertEqual(model.section, section, "Unexpected destination at sidebar offset \(offset) and width \(width)")
             }
         }

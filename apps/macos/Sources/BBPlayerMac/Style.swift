@@ -44,11 +44,14 @@ struct Artwork: View {
     @State private var image: NSImage?
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        ZStack {
-            MD.surface(scheme)
-            if let image { Image(nsImage: image).resizable().scaledToFill() }
-            else { Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary) }
-        }.clipped().clipShape(RoundedRectangle(cornerRadius: radius))
+        // Let the slot determine layout, even when the image is wider than its frame.
+        MD.surface(scheme)
+            .overlay {
+                if let image { Image(nsImage: image).resizable().scaledToFill() }
+                else { Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .contentShape(Rectangle())
             .task(id: url) {
                 image = nil
                 guard let url else { return }
@@ -58,14 +61,45 @@ struct Artwork: View {
     }
 }
 struct MDButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.playbackColors) private var colors
     var prominent = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.padding(.horizontal, 12).padding(.vertical, 7)
-            .background(prominent ? MD.accent.opacity(configuration.isPressed ? 0.7 : 1) : MD.container(scheme).opacity(configuration.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 7))
-            .foregroundStyle(prominent ? Color.black : Color.primary)
+            .background(prominent ? colors.accent.opacity(configuration.isPressed ? 0.7 : 1) : colors.selection.opacity(configuration.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 7))
+            .foregroundStyle(prominent ? colors.ink : Color.primary)
     }
 }
+struct ActionMenu<Content: View>: View {
+    var title = "更多操作"
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        Menu(content: content) {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 17))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel(title).help(title)
+    }
+}
+
+struct ToolIcon: View {
+    let symbol: String
+    @State private var hovered = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13, weight: .medium))
+            .frame(width: 28, height: 28)
+            .background(.primary.opacity(hovered ? 0.09 : 0), in: Circle())
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
 struct CircleControl: View {
     var symbol: String
     var label: String
@@ -73,14 +107,51 @@ struct CircleControl: View {
     var active = false
     var prominent = false
     var action: () -> Void
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.playbackColors) private var colors
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: large ? 29 : 17, weight: .semibold))
                 .frame(width: large ? 48 : 34, height: large ? 48 : 34)
-                .foregroundStyle(prominent ? Color.black : active ? MD.controlAccent(scheme) : .primary)
-                .background(prominent ? MD.accent : large || active ? MD.container(scheme) : .clear, in: Circle())
+                .foregroundStyle(prominent ? colors.ink : active ? colors.accent : .primary)
+                .background(prominent ? colors.accent : large || active ? colors.selection : .clear, in: Circle())
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
             .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+struct PlaybackColors: Equatable {
+    var hue = 0.078
+    var dark = false
+    var accent: Color { Color(hue: hue, saturation: dark ? 0.43 : 0.76, brightness: dark ? 1 : 0.44) }
+    var ink: Color { dark ? .black : .white }
+    var backdrop: Color { Color(hue: hue, saturation: dark ? 0.20 : 0.045, brightness: dark ? 0.13 : 0.99) }
+    var surface: Color { Color(hue: hue, saturation: dark ? 0.24 : 0.09, brightness: dark ? 0.21 : 0.97) }
+    var selection: Color { accent.opacity(dark ? 0.21 : 0.13) }
+}
+
+extension EnvironmentValues {
+    @Entry var playbackColors = PlaybackColors()
+}
+
+extension ArtworkLoader {
+    func hue(for url: URL) async throws -> Double? {
+        guard let artwork = try await image(url),
+              let image = artwork.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        // Weight chromatic midtones more strongly than borders and highlights.
+        let size = 32
+        guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                      bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        var weights = [Double](repeating: 0, count: 36)
+        for offset in stride(from: 0, to: size * size * 4, by: 4) where bytes[offset + 3] > 200 {
+            let color = NSColor(srgbRed: CGFloat(bytes[offset]) / 255, green: CGFloat(bytes[offset + 1]) / 255,
+                                blue: CGFloat(bytes[offset + 2]) / 255, alpha: 1)
+            guard color.saturationComponent > 0.08, color.brightnessComponent > 0.12 else { continue }
+            weights[Int(color.hueComponent * 36) % 36] += color.saturationComponent * color.brightnessComponent
+        }
+        guard let best = weights.indices.max(by: { weights[$0] < weights[$1] }), weights[best] > 0 else { return nil }
+        return (Double(best) + 0.5) / 36
     }
 }
