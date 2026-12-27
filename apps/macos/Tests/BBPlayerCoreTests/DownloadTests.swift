@@ -43,6 +43,49 @@ final class DownloadTests: XCTestCase {
         XCTAssertEqual(meter.bytesPerSecond(at: 6), 75)
     }
 
+    @MainActor func testResumeAllRetriesFailuresAndPausedJobs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let db = try LibraryDatabase(url: root.appendingPathComponent("db"))
+        var failed = DownloadJob(track: Track(bvid: "retry", title: "Retry"))
+        failed.status = .failed
+        failed.error = "Offline"
+        var paused = DownloadJob(track: Track(bvid: "pause", title: "Pause"))
+        paused.status = .paused
+        try db.saveState([failed, paused], key: "downloads")
+        let provider = DownloadProvider(url: URL(string: "http://127.0.0.1:1/audio")!)
+        let bulk = try DownloadManager(root: root.appendingPathComponent("downloads"), provider: provider, database: db)
+        XCTAssertTrue(bulk.jobs.allSatisfy(\.canResume))
+        bulk.resumeAll()
+        bulk.resumeAll()
+        XCTAssertTrue(bulk.jobs.allSatisfy { $0.status == .queued && $0.error == nil })
+        for _ in 0..<100 {
+            if bulk.jobs.allSatisfy({ $0.status == .failed }) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let requests = await provider.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(bulk.jobs.allSatisfy { $0.status == .failed && $0.canResume })
+        XCTAssertTrue(bulk.completedTracks.isEmpty)
+    }
+
+    @MainActor func testPauseAndResumeEntireQueueBeforeTransferBegins() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let db = try LibraryDatabase(url: root.appendingPathComponent("db"))
+        let provider = DownloadProvider(url: URL(string: "http://127.0.0.1:1/audio")!)
+        let manager = try DownloadManager(root: root.appendingPathComponent("downloads"), provider: provider, database: db)
+        manager.add((1...3).map { Track(bvid: "track\($0)", title: "Fixture", duration: 10) })
+        manager.pauseAll()
+        XCTAssertEqual(manager.jobs.map(\.status), Array(repeating: .paused, count: 3))
+        manager.resumeAll()
+        XCTAssertEqual(manager.jobs.map(\.status), Array(repeating: .queued, count: 3))
+        manager.pauseAll()
+        await Task.yield()
+        XCTAssertEqual(manager.jobs.map(\.status), Array(repeating: .paused, count: 3))
+    }
     @MainActor func testDownloadPauseResumeOfflineMetadataAndDeletion() async throws {
         let server = Process(), pipe = Pipe()
         server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -84,7 +127,7 @@ server.serve_forever()
         XCTAssertLessThan(saved, 1_048_576)
         try await Task.sleep(for: .milliseconds(200))
         let reopened = try DownloadManager(root: downloads, provider: provider, database: db)
-        reopened.resume(track.id)
+        reopened.resumeAll()
         for _ in 0..<150 { try await Task.sleep(for: .milliseconds(25)); if reopened.jobs.first?.status == .completed || reopened.jobs.first?.status == .failed { break } }
         XCTAssertEqual(reopened.jobs.first?.status, .completed, reopened.jobs.first?.error ?? "")
         let requests = await provider.requests
@@ -97,7 +140,11 @@ server.serve_forever()
         XCTAssertEqual(metadata.streamInfo?.quality, .aac)
         XCTAssertEqual(metadata.streamInfo?.fallbackReason, "Fixture fallback")
         XCTAssertEqual(metadata.chapters.first?.title, "Downloaded chapter")
+        XCTAssertEqual(reopened.completedTracks.map(\.id), [track.id])
+        reopened.resumeAll()
+        XCTAssertEqual(reopened.jobs.first?.status, .completed)
         reopened.remove(track.id)
+        XCTAssertTrue(reopened.completedTracks.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: local.path))
         XCTAssertNil(try db.state(URL.self, key: "download-file:" + metadata.track.id))
         XCTAssertNil(try db.state(URL.self, key: "download-file:" + track.id))

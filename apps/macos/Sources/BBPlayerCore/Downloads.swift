@@ -13,6 +13,7 @@ public struct DownloadJob: Codable, Identifiable, Sendable {
     public var remotePath: String?
     public var requestedQuality: AudioQuality?
     public var error: String?
+    public var canResume: Bool { status == .paused || status == .failed }
     public var fraction: Double { total > 0 ? Double(received) / Double(total) : 0 }
     public init(track: Track, quality: AudioQuality? = nil) {
         self.track = track
@@ -54,6 +55,7 @@ struct TransferRate {
         return [DownloadStatus.downloading, .failed, .paused, .queued, .completed].flatMap { groups[$0] ?? [] }
     }
 
+    public private(set) var completedTracks: [Track] = []
     public private(set) var jobs: [DownloadJob] = []
     public private(set) var errorMessage: String?
     @ObservationIgnored private let root: URL
@@ -75,7 +77,11 @@ struct TransferRate {
                 }
             } else if jobs[index].status == .downloading || jobs[index].status == .queued || jobs[index].status == .completed { jobs[index].status = .paused }
         }
+        refreshCompletedTracks()
         persist()
+    }
+    private func refreshCompletedTracks() {
+        completedTracks = jobs.compactMap { $0.status == .completed ? $0.track : nil }
     }
     public func add(_ track: Track, quality: AudioQuality = .aac) {
         add([track], quality: quality)
@@ -87,11 +93,13 @@ struct TransferRate {
         jobs.append(contentsOf: additions.map { DownloadJob(track: $0, quality: quality) }); persist(); schedule()
     }
     public func pause(_ id: String) {
-        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = jobs.firstIndex(where: { $0.id == id }),
+              jobs[index].status == .queued || jobs[index].status == .downloading else { return }
         jobs[index].status = .paused; rates[id] = nil; tasks[id]?.cancel(); persist()
     }
     public func resume(_ id: String) {
-        guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status != .completed, tasks[id] == nil else { return }
+        guard let index = jobs.firstIndex(where: { $0.id == id }),
+              jobs[index].canResume else { return }
         jobs[index].status = .queued; jobs[index].error = nil; persist(); schedule()
     }
     public func remove(_ id: String) {
@@ -104,10 +112,25 @@ struct TransferRate {
                 try database.removeState(key: "download-file:" + keyID)
                 try database.removeState(key: "download-metadata:" + keyID)
             }
-            jobs.removeAll { $0.id == id }; persist()
+            jobs.removeAll { $0.id == id }; refreshCompletedTracks(); persist()
         } catch { errorMessage = "删除下载失败：\(error.localizedDescription)" }
     }
-    public func pauseAll() { for job in jobs where job.status == .downloading || job.status == .queued { pause(job.id) } }
+    public func pauseAll() {
+        rates.removeAll()
+        for index in jobs.indices where jobs[index].status == .downloading || jobs[index].status == .queued {
+            jobs[index].status = .paused
+            tasks[jobs[index].id]?.cancel()
+        }
+        persist()
+    }
+    public func resumeAll() {
+        for index in jobs.indices where jobs[index].canResume {
+            jobs[index].status = .queued
+            jobs[index].error = nil
+        }
+        persist()
+        schedule()
+    }
     public func localURL(for track: Track) -> URL? {
         let url = file(track.id, ext: "m4a")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -121,6 +144,7 @@ struct TransferRate {
                 guard let self else { return }
                 defer { rates[id] = nil; tasks.removeValue(forKey: id); schedule() }
                 do {
+                    try Task.checkCancellation()
                     guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
                     jobs[index].status = .downloading
                     let source = try await provider.resolve(job.track, quality: job.requestedQuality ?? .aac)
@@ -172,10 +196,11 @@ struct TransferRate {
                     jobs[index].metadata = metadata
                     try database.saveState(metadata, key: "download-metadata:" + id)
                     try database.saveState(metadata, key: "download-metadata:" + source.track.id)
-                    jobs[index].status = .completed; jobs[index].error = nil; persist()
+                    jobs[index].status = .completed; jobs[index].error = nil
+                    refreshCompletedTracks(); persist()
                 } catch is CancellationError { persist() }
                 catch {
-                    if let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status != .paused {
+                    if !Task.isCancelled, let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status != .paused {
                         jobs[index].status = .failed; jobs[index].error = error.localizedDescription
                     }
                     persist()
