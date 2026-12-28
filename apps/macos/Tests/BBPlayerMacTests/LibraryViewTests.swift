@@ -5,6 +5,16 @@ import BBPlayerCore
 @testable import BBPlayerMac
 
 final class LibraryViewTests: XCTestCase {
+    func testPaginationRequiresAVisibleTailRow() {
+        let rows = (0..<100).map { Track(bvid: "row-\($0)", title: "Title") }
+        var frames = [rows[0].id: CGRect(x: 0, y: 0, width: 400, height: 50),
+                      rows[99].id: CGRect(x: 0, y: 4950, width: 400, height: 50)]
+        XCTAssertFalse(VisibleSongFrames.nearEnd(of: rows, frames: frames, height: 300))
+        frames[rows[95].id] = CGRect(x: 0, y: 299, width: 400, height: 50)
+        XCTAssertTrue(VisibleSongFrames.nearEnd(of: rows, frames: frames, height: 300))
+        XCTAssertFalse(VisibleSongFrames.nearEnd(of: rows, frames: frames, height: 0))
+    }
+
     @MainActor func testBackFromPartsRestoresFavoriteAndSearch() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -199,8 +199,7 @@ struct BilibiliCredentialAccess {
         playlistOrganization = (try? database.state(PlaylistOrganization.self, key: "playlist-organization")) ?? .init()
         playlistCoverImages.countLimit = 32
         importJob = try database.state(ImportJob.self, key: "import-job")
-        player.onTrackChanged = { [weak self] track in self?.loadLyrics(track) }
-        player.onError = { [weak self] error in self?.message = error.localizedDescription }
+        connectPlayerCallbacks()
         floatingController = FloatingLyricsController(model: self)
         readSearchHistory()
     }
@@ -331,6 +330,14 @@ struct BilibiliCredentialAccess {
     private func connectPlayerCallbacks() {
         player.onTrackChanged = { [weak self] track in self?.loadLyrics(track) }
         player.onError = { [weak self] error in self?.message = error.localizedDescription }
+        lyricMessage = nil
+        // A paused snapshot already has a current track before playback emits a track change.
+        guard let track = player.currentTrack else { return }
+        do {
+            if let cached = try database.lyrics(trackID: track.id) { player.setLyrics(cached) }
+        } catch {
+            lyricMessage = error.localizedDescription
+        }
     }
     // Per-profile runtime state stays out of portable backups and the sync log.
     private var searchHistoryKey: String {

@@ -49,7 +49,7 @@ struct QueueView: View {
                                 Text(track.title).lineLimit(1)
                                 Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).help(track.title + " · " + track.artist)
                         ActionMenu(title: "队列操作") {
                             Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
                             Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
@@ -493,10 +493,7 @@ struct SelectableTrackList: View {
                     .tag(track.id).id(track.id)
                     .background {
                         if index == 0 && playlist == nil { OverlayScroller() }
-                        if onVisibleTrack != nil || onCoverVisible != nil { rowPosition(track.id) }
-                        if index == tracks.count - 1, let onEnd {
-                            Color.clear.task(id: model.page) { onEnd() }.allowsHitTesting(false)
-                        }
+                        if onVisibleTrack != nil || onCoverVisible != nil || onEnd != nil { rowPosition(track.id) }
                     }
                 }
             }
@@ -512,8 +509,10 @@ struct SelectableTrackList: View {
             }
             .onPreferenceChange(VisibleSongFrames.self) { frames in
                 // List may keep an offscreen cover alive. Use its actual bounds, not its lifecycle.
-                guard let viewport = frames[VisibleSongFrames.viewportID],
-                      let id = VisibleSongFrames.first(in: frames, height: viewport.height), id != firstVisibleID else { return }
+                guard let viewport = frames[VisibleSongFrames.viewportID] else { return }
+                if let onEnd, model.hasMore, !model.busy,
+                   VisibleSongFrames.nearEnd(of: tracks, frames: frames, height: viewport.height) { onEnd() }
+                guard let id = VisibleSongFrames.first(in: frames, height: viewport.height), id != firstVisibleID else { return }
                 firstVisibleID = id
                 if let playlist {
                     let visible = id == VisibleSongFrames.coverID(playlist.id)
@@ -649,6 +648,15 @@ struct VisibleSongFrames: PreferenceKey {
     }
 
     static func coverID(_ playlistID: String) -> String { "playlist-cover:" + playlistID }
+
+    // AppKit can materialize every row for accessibility while the scroll position stays at zero.
+    static func nearEnd(of tracks: [Track], frames: [String: CGRect], height: CGFloat) -> Bool {
+        guard height > 0 else { return false }
+        return tracks.suffix(5).contains { track in
+            guard let frame = frames[track.id] else { return false }
+            return frame.height > 0 && frame.maxY > 0 && frame.minY < height
+        }
+    }
 
     static func first(in frames: [String: CGRect], height: CGFloat = .infinity) -> String? {
         guard height > 0 else { return nil }
@@ -920,13 +928,17 @@ struct PlaylistCover: View {
     @State private var expanded = false
 
     var body: some View {
-        HStack(spacing: 18) {
+        let compact = model?.playbackPanel != nil
+        let side: CGFloat = compact ? 78 : 108
+        HStack(spacing: compact ? 12 : 18) {
             PlaylistArtwork(model: model, playlist: playlist, fallback: fallback, radius: 14)
-                .frame(width: 120, height: 120).shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+                .frame(width: side, height: side).shadow(color: .black.opacity(0.12), radius: 6, y: 3)
             VStack(alignment: .leading, spacing: 8) {
-                Text(playlist.kind == "downloads" ? "离线音乐" : playlist.kind == "local" ? "我的歌单" : "B 站")
-                    .font(.subheadline.bold()).foregroundStyle(colors.accent)
-                Text(playlist.title).font(.title.bold()).lineLimit(2).help(playlist.title)
+                if !compact {
+                    Text(playlist.kind == "downloads" ? "离线音乐" : playlist.kind == "local" ? "我的歌单" : "B 站")
+                        .font(.subheadline.bold()).foregroundStyle(colors.accent)
+                }
+                Text(playlist.title).font(compact ? .title3.bold() : .title.bold()).lineLimit(2).help(playlist.title)
                 if let text = playlist.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                     Button { expanded.toggle() } label: {
                         Text(text).lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading)
@@ -943,7 +955,7 @@ struct PlaylistCover: View {
                     Text("\(playlist.count) 首").font(.caption).foregroundStyle(.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(16).background(LinearGradient(colors: [colors.selection, colors.surface.opacity(0.5)],
+        }.padding(compact ? 10 : 14).background(LinearGradient(colors: [colors.selection, colors.surface.opacity(0.5)],
                                                 startPoint: .topLeading, endPoint: .bottomTrailing),
                                   in: RoundedRectangle(cornerRadius: 19))
         .padding(.horizontal, 8).padding(.bottom, 10)

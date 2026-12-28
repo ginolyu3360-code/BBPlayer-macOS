@@ -4,20 +4,28 @@ import GRDB
 extension LibraryDatabase {
     public struct ListeningShelves: Sendable {
         public let unfinished: [Track]
+        public let resumePositions: [String: Double]
         public let discovery: [Track]
     }
 
-    public func listeningShelves() throws -> ListeningShelves {
+    public func listeningShelves(includeDiscovery: Bool = true) throws -> ListeningShelves {
         try pool.read { db in
             // Only long-form tracks resume automatically in the playback engine.
-            let unfinished = try Row.fetchAll(db, sql: """
+            let entries = try Row.fetchAll(db, sql: """
                 SELECT t.payload, r.position FROM resume r JOIN track t ON t.id = r.track_id
                 JOIN library_song s ON s.active_source_id = t.id
                 WHERE r.position > 0 AND json_extract(CAST(t.payload AS TEXT), '$.duration') > 600
                   AND r.position < json_extract(CAST(t.payload AS TEXT), '$.duration') - 0.5
                 ORDER BY (SELECT MAX(started) FROM history WHERE track_id = t.id) DESC LIMIT 8
-                """).map { try JSONDecoder().decode(Track.self, from: $0["payload"]) }
-            return ListeningShelves(unfinished: unfinished, discovery: try Self.sampleLibrary(db))
+                """).map { row in
+                    let track = try JSONDecoder().decode(Track.self, from: row["payload"])
+                    return (track: track, position: row["position"] as Double)
+                }
+            return ListeningShelves(
+                unfinished: entries.map(\.track),
+                resumePositions: Dictionary(uniqueKeysWithValues: entries.map { ($0.track.id, $0.position) }),
+                discovery: includeDiscovery ? try Self.sampleLibrary(db) : []
+            )
         }
     }
 

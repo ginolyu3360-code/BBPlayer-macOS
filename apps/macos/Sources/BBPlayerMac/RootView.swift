@@ -12,6 +12,11 @@ struct RootView: View {
     private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
     @State private var sidebarVisible: Bool
     @State private var immersive = false
+    @State private var revealHeader = true
+    @State private var pointerAtTop = false
+    @State private var narrowWindow = false
+    @State private var resumeRevision = 0
+    @State private var resumePositions: [String: Double] = [:]
     @State private var revealingTransport = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var recentLikes: [Track] = []
@@ -35,6 +40,9 @@ struct RootView: View {
     @State private var collapsedCoverID: String?
     @State private var restoredBrowser: UUID?
     @State private var categoryReturnAnchor: String?
+    private var sidebarShown: Bool {
+        sidebarVisible && !immersive && !(narrowWindow && model.playbackPanel != nil)
+    }
     private var additions: [Track] { model.homeShelves?.additions ?? [] }
     private var frequent: [Playlist] {
         (model.homeShelves?.frequent ?? []).compactMap { id in model.localPlaylists.first { $0.id == id } }
@@ -56,8 +64,10 @@ struct RootView: View {
             let inset = model.playbackPanel == nil ? 0 : drawerWidth
             let sidebarLimit = max(174, min(270, geometry.size.width - inset - 425))
             VStack(spacing: 0) {
+                // Keep AppKit's split view inside the content area, below the unified toolbar.
+                Divider()
                 HSplitView {
-                    if sidebarVisible && !immersive {
+                    if sidebarShown {
                         sidebar.frame(minWidth: 174, idealWidth: min(204, sidebarLimit), maxWidth: sidebarLimit)
                     }
                     VStack(spacing: 0) {
@@ -114,11 +124,13 @@ struct RootView: View {
                     .background(colors.surface)
                 }
             }
+            .onChange(of: geometry.size.width < 1040, initial: true) { _, narrow in narrowWindow = narrow }
             .onContinuousHover { phase in
                 guard immersive else { return }
                 if case .active(let point) = phase {
+                    pointerAtTop = point.y < 76
                     revealingTransport = point.y > geometry.size.height - 106
-                } else { revealingTransport = false }
+                } else { revealingTransport = false; pointerAtTop = false }
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: revealingTransport)
         }
@@ -135,12 +147,18 @@ struct RootView: View {
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button { immersive = false; sidebarVisible.toggle() } label: {
+                Button {
+                    if !sidebarShown {
+                        immersive = false
+                        if narrowWindow { model.playbackPanel = nil }
+                        sidebarVisible = true
+                    } else { sidebarVisible = false }
+                } label: {
                     Image(systemName: "sidebar.left")
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
-                .help(sidebarVisible ? "隐藏侧栏" : "显示侧栏")
-                .accessibilityLabel(sidebarVisible ? "隐藏侧栏" : "显示侧栏")
+                .help(sidebarShown ? "隐藏侧栏" : "显示侧栏")
+                .accessibilityLabel(sidebarShown ? "隐藏侧栏" : "显示侧栏")
             }
         }
         .disabled(model.isRestoringLibrary)
@@ -231,7 +249,14 @@ struct RootView: View {
             model.updateVisibility()
         }
         .onChange(of: immersive) { _, enabled in
-            if !enabled { revealingTransport = false }
+            revealingTransport = false
+            pointerAtTop = false
+            revealHeader = true
+        }
+        .task(id: immersive) {
+            guard immersive else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { revealHeader = false }
         }
         .onChange(of: (model.mainWindowVisible && (model.showPlayer || model.playbackPanel == .lyrics)), initial: true) { _, visible in
             model.player.lyricsVisible = visible
@@ -468,7 +493,7 @@ struct RootView: View {
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("显示顺序")
                 }
             }
-        }.padding(.horizontal, 20).padding(.vertical, 14)
+        }.padding(.horizontal, 20).padding(.vertical, model.displayedPlaylist != nil ? 8 : 12)
     }
 
     @ViewBuilder private var content: some View {
@@ -519,18 +544,24 @@ struct RootView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             MusicScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 18) {
                     if let current = model.player.currentTrack {
                         HStack(spacing: 16) {
                             listeningBanner(current, large: width >= 700)
                             if width >= 830 && !discovery.isEmpty {
                                 DiscoveryCard(tracks: discovery) { playDiscovery() }
-                                    .frame(width: min(295, width * 0.26), height: 226)
+                                    .frame(width: min(295, width * 0.26), height: 188)
                             }
                         }
                     }
                     if !unfinished.isEmpty {
-                        shelf("继续收听", tracks: unfinished, width: width, history: false)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("继续收听").font(.title3.bold())
+                            ResumeStrip(actions: shelfActions, tracks: unfinished, positions: resumePositions, width: width - 40) { track in
+                                guard !model.isRestoringLibrary, let index = unfinished.firstIndex(where: { $0.id == track.id }) else { return }
+                                model.player.setQueue(unfinished, index: index)
+                            }
+                        }
                     }
                     if !model.busy && model.libraryPlaylists.isEmpty && model.tracks.isEmpty && additions.isEmpty && recentLikes.isEmpty && discovery.isEmpty {
                         ContentUnavailableView {
@@ -577,6 +608,18 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 22)
             }
+            .onChange(of: model.player.isPlaying) { _, playing in
+                if !playing && (model.player.currentTrack?.duration ?? 0) > 600 { resumeRevision += 1 }
+            }
+            .onChange(of: model.player.currentTrack?.id) { _, _ in resumeRevision += 1 }
+            .task(id: resumeRevision) {
+                guard resumeRevision > 0, !model.isRestoringLibrary else { return }
+                let db = model.database
+                let saved = await Task.detached(priority: .utility) { try? db.listeningShelves(includeDiscovery: false) }.value
+                guard !Task.isCancelled, let saved else { return }
+                unfinished = saved.unfinished
+                resumePositions = saved.resumePositions
+            }
             .task(id: model.localPlaylists) {
                 guard !model.isRestoringLibrary else { return }
                 let db = model.database
@@ -584,6 +627,7 @@ struct RootView: View {
                     let result = try await Task.detached(priority: .utility) { try db.listeningShelves() }.value
                     guard !Task.isCancelled else { return }
                     unfinished = result.unfinished
+                    resumePositions = result.resumePositions
                     discovery = result.discovery
                 } catch { if !Task.isCancelled { model.notice = "暂时无法读取曲库推荐" } }
             }
@@ -613,11 +657,11 @@ struct RootView: View {
         HStack(spacing: large ? 24 : 16) {
             Button { model.showPlayer = true } label: {
                 Artwork(url: track.coverURL, radius: 13, seed: track.id)
-                    .frame(width: large ? 182 : 124, height: large ? 182 : 124)
+                    .frame(width: large ? 148 : 104, height: large ? 148 : 104)
                     .shadow(color: .black.opacity(0.13), radius: 10, y: 4)
             }.buttonStyle(.plain).accessibilityLabel("打开播放详情")
             VStack(alignment: .leading, spacing: 7) {
-                Label(model.player.isPlaying ? "正在播放" : "继续收听", systemImage: "waveform")
+                Label(model.player.isPlaying ? "正在播放" : "已暂停", systemImage: "waveform")
                     .font(.caption.weight(.semibold)).foregroundStyle(colors.accent)
                 Button { model.showPlayer = true } label: {
                     Text(track.title).font(.system(size: large ? 27 : 20, weight: .bold))
@@ -633,7 +677,7 @@ struct RootView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(large ? 22 : 17).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(large ? 20 : 14).frame(maxWidth: .infinity, alignment: .leading)
         .background {
             ZStack {
                 colors.surface
@@ -645,6 +689,14 @@ struct RootView: View {
             }.allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    @ViewBuilder private func shelfActions(_ track: Track) -> some View {
+        Button("下一首播放") { model.player.enqueue(track, next: true) }
+        Button("加入播放队列") { model.player.enqueue(track) }
+        Menu("添加到歌单") {
+            ForEach(model.localPlaylists) { list in Button(list.title) { model.add(track, to: list) } }
+        }.disabled(model.localPlaylists.isEmpty)
     }
 
     private func shelf(_ title: String, tracks: [Track], width: CGFloat, history: Bool, random: Bool = false) -> some View {
@@ -667,13 +719,7 @@ struct RootView: View {
                             guard !model.isRestoringLibrary else { return }
                             model.player.setQueue(tracks, index: index)
                         }
-                        .contextMenu {
-                            Button("下一首播放") { model.player.enqueue(track, next: true) }
-                            Button("加入播放队列") { model.player.enqueue(track) }
-                            Menu("添加到歌单") {
-                                ForEach(model.localPlaylists) { list in Button(list.title) { model.add(track, to: list) } }
-                            }.disabled(model.localPlaylists.isEmpty)
-                        }
+                        .contextMenu { shelfActions(track) }
                     }
                 }.padding(.bottom, 6).background { OverlayScroller() }
             }.frame(height: size + 54)
@@ -797,13 +843,13 @@ struct RootView: View {
                                 onCoverVisible: { [id = model.displayedPlaylist?.id] visible in
                 if model.displayedPlaylist?.id == id { collapsedCoverID = visible ? nil : id }
             }, onEnd: {
-                if model.section == .search && model.searchError == nil && model.paginationError == nil { model.loadMore() }
+                if model.hasMore && model.searchError == nil && model.paginationError == nil { model.loadMore() }
             }, onVisibleTrack: model.rememberListAnchor)
             if model.displayedTracks.isEmpty && !model.busy {
                 Text(model.hasPlaylistFilters ? "没有匹配的歌曲，请修改或清除筛选。" : "歌单里还没有歌曲")
                     .foregroundStyle(.secondary).padding()
             }
-            moreButton
+            if model.paginationError != nil || model.searchError != nil { moreButton }
         }
     }
 
@@ -855,34 +901,50 @@ struct RootView: View {
         return ContentUnavailableView(title, systemImage: model.section.symbol, description: Text(message))
     }
 
-    private var nowPlaying: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button { model.goBack() } label: { Label("返回浏览", systemImage: "chevron.left") }
-                    .keyboardShortcut("[", modifiers: .command)
-                    .buttonStyle(.borderless)
-                Spacer()
-                Button {
-                    searchFocused = false
-                    model.playbackPanel = nil
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { immersive.toggle() }
-                } label: {
-                    ToolIcon(symbol: immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                }
-                .buttonStyle(.plain)
-                .help(immersive ? "退出沉浸模式" : "沉浸模式")
-                .accessibilityLabel(immersive ? "退出沉浸模式" : "沉浸模式")
-                .keyboardShortcut("i", modifiers: [.command, .shift])
-                DanmakuControls().fixedSize()
+    private var playerHeader: some View {
+        HStack {
+            Button { model.goBack() } label: { Label("返回浏览", systemImage: "chevron.left") }
+                .keyboardShortcut("[", modifiers: .command)
+                .buttonStyle(.borderless)
+            Spacer()
+            Button {
+                searchFocused = false
+                model.playbackPanel = nil
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { immersive.toggle() }
+            } label: {
+                if immersive {
+                    Label("退出沉浸", systemImage: "arrow.down.right.and.arrow.up.left")
+                } else { ToolIcon(symbol: "arrow.up.left.and.arrow.down.right") }
             }
-            .overlay { if model.playbackPanel == nil { Text("正在播放").font(.headline) } }
-            .padding(.horizontal, 20).padding(.vertical, 6)
+            .buttonStyle(.plain)
+            .help(immersive ? "退出沉浸模式" : "沉浸模式")
+            .accessibilityLabel(immersive ? "退出沉浸模式" : "沉浸模式")
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            DanmakuControls().fixedSize()
+        }
+        .overlay { if model.playbackPanel == nil { Text("正在播放").font(.headline) } }
+        .padding(.horizontal, 20).padding(.vertical, 6)
+    }
+
+    private var nowPlaying: some View {
+        let visible = !immersive || voiceOver || revealHeader || pointerAtTop || model.playbackPanel != nil
+        return VStack(spacing: 0) {
+            playerHeader
+                .opacity(visible ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
             PlayerView(model: model, immersive: immersive)
-                .onExitCommand {
-                    if let panel = model.playbackPanel { closePanel(panel) }
-                    else if immersive { immersive = false }
-                    else { model.goBack() }
-                }
+        }
+        .background {
+            if immersive && model.playbackPanel == nil {
+                Button("退出沉浸模式") { immersive = false }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityHidden(true).frame(width: 0, height: 0).clipped()
+            }
+        }
+        .onExitCommand {
+            if let panel = model.playbackPanel { closePanel(panel) }
+            else if immersive { immersive = false }
+            else { model.goBack() }
         }
     }
 

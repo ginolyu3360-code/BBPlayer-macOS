@@ -21,6 +21,7 @@ final class ListeningShelfTests: XCTestCase {
         try db.checkpointHistory(id: "h", track: other, started: Date(), listened: 30, completed: false)
         let shelves = try db.listeningShelves()
         XCTAssertEqual(shelves.unfinished, [tracks[0]])
+        XCTAssertEqual(shelves.resumePositions, [tracks[0].id: 72])
         XCTAssertEqual(Set(shelves.discovery).count, 12)
         XCTAssertTrue(Set(shelves.discovery).isSubset(of: Set(tracks)))
         try db.setLiked(true, track: tracks[0])
@@ -38,5 +39,29 @@ final class ListeningShelfTests: XCTestCase {
         XCTAssertEqual(after, false)
         let changed = try await favorites.next()
         XCTAssertEqual(changed, [tracks[0]])
+    }
+
+    func testResumePositionsUseTrackIDsAndFollowSavedChanges() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try LibraryDatabase(url: root.appendingPathComponent("test.sqlite"))
+        let first = Track(bvid: "series", cid: 1, title: "Episode", duration: 900)
+        let second = Track(bvid: "series", cid: 2, title: "Episode", duration: 1200)
+        try db.savePlaylist(Playlist(title: "Episodes"), tracks: [first, second])
+        let started = Date()
+        try db.checkpointHistory(id: "first", track: first, started: started, listened: 44, completed: false)
+        try db.checkpointHistory(id: "second", track: second, started: started.addingTimeInterval(60), listened: 21, completed: false)
+        try db.saveResume(trackID: first.id, position: 45.5, rate: 1)
+        try db.saveResume(trackID: second.id, position: 23, rate: 1.25)
+
+        let shelves = try db.listeningShelves()
+        XCTAssertEqual(shelves.unfinished, [second, first])
+        XCTAssertEqual(shelves.resumePositions, [first.id: 45.5, second.id: 23])
+
+        try db.saveResume(trackID: first.id, position: 62, rate: 1)
+        try db.saveResume(trackID: second.id, position: 0, rate: 1.25)
+        let updated = try db.listeningShelves()
+        XCTAssertEqual(updated.unfinished, [first])
+        XCTAssertEqual(updated.resumePositions, [first.id: 62])
     }
 }

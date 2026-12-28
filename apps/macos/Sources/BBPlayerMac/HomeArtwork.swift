@@ -92,6 +92,82 @@ struct DiscoveryCard: View {
     }
 }
 
+struct ResumeStrip<Actions: View>: View {
+    let actions: (Track) -> Actions
+    let tracks: [Track]
+    let positions: [String: Double]
+    let width: CGFloat
+    let play: (Track) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 12) {
+                ForEach(tracks) { track in
+                    ResumeCard(track: track, position: positions[track.id] ?? 0) { play(track) }
+                        .frame(width: min(272, max(180, width)))
+                        .contextMenu { actions(track) }
+                }
+            }
+            .padding(.bottom, 5)
+            .background { OverlayScroller() }
+        }
+        .frame(height: 96)
+    }
+}
+
+private struct ResumeCard: View {
+    let track: Track
+    let position: Double
+    let play: () -> Void
+    @Environment(\.playbackColors) private var colors
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: play) {
+            HStack(spacing: 10) {
+                Artwork(url: track.coverURL, radius: 8, seed: track.id, thumbnail: true)
+                    .frame(width: 58, height: 58)
+                    .overlay {
+                        if hovered {
+                            Image(systemName: "play.fill").font(.callout.bold()).foregroundStyle(.white)
+                                .frame(width: 32, height: 32).background(.black.opacity(0.68), in: Circle())
+                        }
+                    }
+                    .accessibilityHidden(true)
+                details
+            }
+            .padding(.horizontal, 10).frame(height: 80)
+            .background(hovered ? colors.selection : colors.surface, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("\(track.title)\n从 \(MD.time(elapsed)) 继续播放")
+        .accessibilityLabel("继续收听 \(track.title)")
+        .accessibilityValue("已播放 \(percent)，剩余 \(remaining)")
+    }
+
+    private var elapsed: Double { min(max(position, 0), track.duration) }
+    private var progress: Double { track.duration > 0 ? elapsed / track.duration : 0 }
+    private var percent: String { "\(Int(progress * 100))%" }
+    private var remaining: String { MD.time((track.duration - elapsed).rounded(.up)) }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(track.title).font(.callout.weight(.medium)).lineLimit(2)
+            ProgressView(value: progress, total: 1.0)
+                .progressViewStyle(.linear).tint(colors.accent).controlSize(.small)
+                .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                Text(percent)
+                Spacer(minLength: 2)
+                Text("剩余 \(remaining)")
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // Observe only gestures inside this window. A horizontal shelf or text editor keeps its own events.
 struct BrowserBackGesture: NSViewRepresentable {
     let enabled: Bool
