@@ -168,6 +168,46 @@ struct BilibiliCredentialAccess {
     var lyricCandidates: [LyricCandidate] = []
     var lyricSource = "netease"
     var currentTrackIsLiked = false
+    @ObservationIgnored private var volumeBeforeMute = PlayerPreferences().volume
+
+    func adjustVolume(by delta: Double) {
+        let next = player.preferences.volume + delta
+        player.preferences.volume = min(1, max(0, (next * 100).rounded() / 100))
+        notice = "音量 \(Int((player.preferences.volume * 100).rounded()))%"
+    }
+
+    func toggleMute() {
+        if player.preferences.volume > 0 {
+            volumeBeforeMute = player.preferences.volume
+            player.preferences.volume = 0
+            notice = "已静音"
+        } else {
+            player.preferences.volume = volumeBeforeMute
+            notice = "已恢复音量"
+        }
+    }
+
+    func togglePlaybackShuffle() {
+        player.toggleShuffle()
+        notice = player.snapshot.shuffled ? "随机播放已开启" : "随机播放已关闭"
+    }
+
+    var repeatLabel: String {
+        switch player.snapshot.repeatMode {
+        case .off: "循环关闭"
+        case .queue: "列表循环"
+        case .track: "单曲循环"
+        }
+    }
+
+    func cyclePlaybackRepeat() {
+        switch player.snapshot.repeatMode {
+        case .off: player.setRepeat(.queue)
+        case .queue: player.setRepeat(.track)
+        case .track: player.setRepeat(.off)
+        }
+        notice = repeatLabel
+    }
     var mainWindowVisible = true
     var floatingController: FloatingLyricsController?
     var reopenWindow: (() -> Void)?

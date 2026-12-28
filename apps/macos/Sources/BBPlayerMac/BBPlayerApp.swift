@@ -34,14 +34,7 @@ import Sparkle
                     .keyboardShortcut("f", modifiers: .command)
                     .disabled(model == nil || model?.isRestoringLibrary == true)
             }
-            CommandMenu("播放") {
-                Button("迷你播放器") { model?.compactPlayer.toggle() }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(model == nil)
-                Button("播放 / 暂停") { model?.player.toggle() }.keyboardShortcut(.space, modifiers: [.command, .shift])
-                Button("上一首") { model?.player.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
-                Button("下一首") { model?.player.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
-                Button("快退 15 秒") { model?.player.jump(-15) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                Button("快进 15 秒") { model?.player.jump(15) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-            }
+            PlaybackCommands(model: model)
         }
         Settings {
             if let model {
@@ -89,12 +82,81 @@ import Sparkle
     }
 }
 
+private struct PlaybackCommands: Commands {
+    let model: AppModel?
+
+    var body: some Commands {
+        CommandMenu("播放") {
+            Group {
+                Button("播放 / 暂停（空格）") { model?.player.toggle() }
+                    .keyboardShortcut(.space, modifiers: [.command, .shift])
+                Button("上一首") { model?.player.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
+                Button("下一首") { model?.player.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
+                Button("快退 15 秒") { model?.player.jump(-15) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                Button("快进 15 秒") { model?.player.jump(15) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                Divider()
+                Button("切换随机播放") { model?.togglePlaybackShuffle() }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("切换循环模式") { model?.cyclePlaybackRepeat() }.keyboardShortcut("r")
+                Button(model?.currentTrackIsLiked == true ? "取消喜欢" : "喜欢当前歌曲") { model?.toggleCurrentTrackLike() }
+                    .keyboardShortcut("d")
+                    .disabled(model?.player.currentTrack?.source != "bilibili")
+            }
+            .disabled(model?.player.currentTrack == nil || model?.isRestoringLibrary == true)
+            Divider()
+            Group {
+                Button("提高音量") { model?.adjustVolume(by: 0.05) }.keyboardShortcut(.upArrow, modifiers: .command)
+                Button("降低音量") { model?.adjustVolume(by: -0.05) }.keyboardShortcut(.downArrow, modifiers: .command)
+                Button(model?.player.preferences.volume == 0 ? "恢复音量" : "静音") { model?.toggleMute() }.keyboardShortcut("0")
+                Divider()
+                Button("显示或隐藏播放详情") { model?.showPlayer.toggle() }.keyboardShortcut("i")
+                Button("迷你播放器") { model?.compactPlayer.toggle() }.keyboardShortcut("m", modifiers: [.command, .shift])
+            }
+            .disabled(model == nil || model?.isRestoringLibrary == true)
+        }
+    }
+}
+
+enum PlaybackKeys {
+    static func isEditingArrow(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        return event.type == .keyDown && (123...126).contains(event.keyCode)
+            && (modifiers == .command || modifiers == [.command, .option])
+    }
+
+    @MainActor static func acceptsSpace(_ event: NSEvent, responder: NSResponder?) -> Bool {
+        guard event.type == .keyDown, event.charactersIgnoringModifiers == " ",
+              event.modifierFlags.intersection([.command, .option, .control, .shift, .function]).isEmpty,
+              !(responder is NSText), !(responder is NSButton), !(responder is NSSlider),
+              !(responder is NSTextField) else { return false }
+        return true
+    }
+}
+
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var mainWindow: NSWindow? { didSet { mainWindow?.delegate = self } }
     var model: AppModel?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     let updates = MacUpdates()
-    func applicationDidFinishLaunching(_ notification: Notification) { updates.start() }
+    private var playbackMonitor: Any?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        updates.start()
+        playbackMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let window = event.window, window.isKeyWindow else { return event }
+            // Menu key equivalents otherwise take precedence over Cocoa text navigation.
+            if let editor = window.firstResponder as? NSTextView, PlaybackKeys.isEditingArrow(event) {
+                editor.interpretKeyEvents([event])
+                return nil
+            }
+            guard window === self?.mainWindow, window.attachedSheet == nil, NSApp.modalWindow == nil,
+                  PlaybackKeys.acceptsSpace(event, responder: window.firstResponder),
+                  let model = self?.model, !model.isRestoringLibrary, model.player.currentTrack != nil else { return event }
+            if !event.isARepeat { model.player.toggle() }
+            return nil
+        }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        if let playbackMonitor { NSEvent.removeMonitor(playbackMonitor) }
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let reply = updates.prepareToQuit { [weak self] in
             self?.model?.shutdown()

@@ -750,28 +750,25 @@ struct PlaybackBar: View {
             VStack(spacing: 4) {
                 HStack(spacing: 9) {
                     CircleControl(symbol: "shuffle", label: "随机播放", active: player.snapshot.shuffled) {
-                        player.toggleShuffle()
-                        model.notice = player.snapshot.shuffled ? "随机播放已开启" : "随机播放已关闭"
+                        model.togglePlaybackShuffle()
                     }
                     CircleControl(symbol: "backward.end.fill", label: "上一首") { player.previous() }
                     CircleControl(symbol: player.isPlaybackRequested ? "pause.fill" : "play.fill", label: player.isPlaybackRequested ? "暂停" : "播放", prominent: true) { player.toggle() }
                     CircleControl(symbol: "forward.end.fill", label: "下一首") { player.next() }
-                    CircleControl(symbol: player.snapshot.repeatMode == .track ? "repeat.1" : "repeat", label: repeatLabel, active: player.snapshot.repeatMode != .off) {
-                        switch player.snapshot.repeatMode {
-                        case .off: player.setRepeat(.queue)
-                        case .queue: player.setRepeat(.track)
-                        case .track: player.setRepeat(.off)
-                        }
-                        model.notice = repeatLabel
+                    CircleControl(symbol: player.snapshot.repeatMode == .track ? "repeat.1" : "repeat", label: model.repeatLabel, active: player.snapshot.repeatMode != .off) {
+                        model.cyclePlaybackRepeat()
                     }
                 }.disabled(player.currentTrack == nil)
                 PlaybackTimeline(model: model, previewBelow: true, showsWaveform: true)
             }.frame(width: centerWidth)
 
             HStack(spacing: 5) {
-                Image(systemName: volume == 0 ? "speaker.slash" : "speaker.wave.2")
-                    .frame(width: 22)
-                    .foregroundStyle(.secondary).accessibilityHidden(true)
+                Button { model.toggleMute() } label: {
+                    Image(systemName: volume == 0 ? "speaker.slash" : "speaker.wave.2").frame(width: 22)
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel(volume == 0 ? "恢复音量" : "静音")
+                .help(volume == 0 ? "恢复音量 (⌘0)" : "静音 (⌘0)")
                 VolumeSlider(value: $model.player.preferences.volume)
                     .frame(width: 68, height: 24)
                     .help("滚轮调节播放器音量 · \(Int((volume * 100).rounded()))%")
@@ -788,14 +785,6 @@ struct PlaybackBar: View {
                 .shadow(color: .black.opacity(0.065), radius: 6, y: 2)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-    }
-
-    private var repeatLabel: String {
-        switch model.player.snapshot.repeatMode {
-        case .off: "循环关闭"
-        case .queue: "列表循环"
-        case .track: "单曲循环"
-        }
     }
 
     private func panelButton(_ item: PlaybackPanel) -> some View {
