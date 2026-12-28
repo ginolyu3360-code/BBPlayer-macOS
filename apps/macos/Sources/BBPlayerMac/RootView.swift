@@ -15,6 +15,9 @@ struct RootView: View {
     @State private var showingCommands = false
     @State private var pendingCommand: QuickAction.Target?
     @State private var organizing = false
+    @AppStorage(HomeLayout.key) private var homeLayoutData = Data()
+    @AppStorage(GridDensity.key) private var gridDensity = GridDensity.medium
+    @State private var editingHome = false
     @State private var showMix = false
     @State private var immersive = false
     @State private var revealHeader = true
@@ -193,6 +196,7 @@ struct RootView: View {
                 showingCommands = false
             }
         }
+        .sheet(isPresented: $editingHome) { HomeLayoutEditor(data: $homeLayoutData) }
         .sheet(isPresented: $showMix) { ListeningMix(model: model) }
         .sheet(isPresented: $organizing) { PlaylistOrganizer(model: model) }
         .preferredColorScheme(model.appearanceScheme)
@@ -481,7 +485,16 @@ struct RootView: View {
                         PlaylistControls(model: model, playlist: playlist, playlistMenu: playlistMenu(playlist))
                     }
                 } else if model.section == .playlists || model.section == .home {
-                    if model.section == .playlists {
+                    if model.section == .home {
+                        Button { editingHome = true } label: { Label("首页布局", systemImage: "slider.horizontal.3") }
+                    } else {
+                        Menu {
+                            Picker("网格密度", selection: $gridDensity) {
+                                ForEach(GridDensity.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }.pickerStyle(.inline)
+                        } label: { ToolIcon(symbol: "square.grid.2x2") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("网格密度").help("调整歌单网格密度")
                         Button { showMix = true } label: { ToolIcon(symbol: "sparkles") }
                             .help("智能歌单").accessibilityLabel("智能歌单")
                     }
@@ -572,29 +585,91 @@ struct RootView: View {
         }
     }
 
+    private var visibleHomeSections: [HomeSection] {
+        let layout = HomeLayout(data: homeLayoutData)
+        return layout.order.filter { section in
+            guard !layout.hidden.contains(section) else { return false }
+            switch section {
+            case .current: return model.player.currentTrack != nil
+            case .resume: return !unfinished.isEmpty
+            case .recent: return !model.tracks.isEmpty
+            case .playlists: return !model.libraryPlaylists.isEmpty || !frequent.isEmpty
+            case .likes: return !recentLikes.isEmpty
+            case .discovery: return !discovery.isEmpty
+            case .additions: return !additions.isEmpty
+            }
+        }
+    }
+
+    @ViewBuilder private func homeSection(_ section: HomeSection, width: CGFloat) -> some View {
+        let layout = HomeLayout(data: homeLayoutData)
+        switch section {
+        case .current:
+            if let current = model.player.currentTrack {
+                HStack(spacing: 16) {
+                    listeningBanner(current, large: width >= 700)
+                    if width >= 830 && !discovery.isEmpty && !layout.hidden.contains(.discovery) {
+                        DiscoveryCard(tracks: discovery) { playDiscovery() }
+                            .frame(width: min(295, width * 0.26), height: 188)
+                    }
+                }
+            }
+        case .resume:
+            if !unfinished.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("继续收听").font(.title3.bold())
+                    ResumeStrip(actions: shelfActions, tracks: unfinished, positions: resumePositions, width: width - 40) { track in
+                        guard !model.isRestoringLibrary, let index = unfinished.firstIndex(where: { $0.id == track.id }) else { return }
+                        model.player.setQueue(unfinished, index: index)
+                    }
+                }
+            }
+        case .recent:
+            if !model.tracks.isEmpty {
+                shelf("最近播放", tracks: model.tracks, width: width, history: true)
+            }
+        case .playlists:
+            if !frequent.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("常听歌单").font(.title3.bold())
+                        Image(systemName: "info.circle").foregroundStyle(.secondary)
+                            .help("按歌单内歌曲累计收听时长排序，同一首歌可计入多个歌单。")
+                            .accessibilityLabel("按歌单内歌曲累计收听时长排序")
+                        Spacer()
+                        Button("全部歌单") { navigate(.playlists) }.buttonStyle(.borderless)
+                    }
+                    playlistGrid(frequent)
+                }
+            }
+            if frequent.isEmpty && !model.libraryPlaylists.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("我的歌单").font(.title3.bold())
+                    playlistGrid(model.libraryPlaylists)
+                }
+            }
+        case .likes:
+            if !recentLikes.isEmpty {
+                shelf("最近收藏", tracks: recentLikes, width: width, history: false)
+            }
+        case .discovery:
+            if !discovery.isEmpty {
+                shelf("随机发现", tracks: discovery, width: width, history: false, random: true)
+            }
+        case .additions:
+            if !additions.isEmpty {
+                shelf("最近添加", tracks: additions, width: width, history: false)
+            }
+        }
+    }
+
     private var home: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             MusicScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let current = model.player.currentTrack {
-                        HStack(spacing: 16) {
-                            listeningBanner(current, large: width >= 700)
-                            if width >= 830 && !discovery.isEmpty {
-                                DiscoveryCard(tracks: discovery) { playDiscovery() }
-                                    .frame(width: min(295, width * 0.26), height: 188)
-                            }
-                        }
-                    }
-                    if !unfinished.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("继续收听").font(.title3.bold())
-                            ResumeStrip(actions: shelfActions, tracks: unfinished, positions: resumePositions, width: width - 40) { track in
-                                guard !model.isRestoringLibrary, let index = unfinished.firstIndex(where: { $0.id == track.id }) else { return }
-                                model.player.setQueue(unfinished, index: index)
-                            }
-                        }
-                    }
+                    let visible = visibleHomeSections
+                    ForEach(visible) { section in homeSection(section, width: width) }
                     if !model.busy && model.libraryPlaylists.isEmpty && model.tracks.isEmpty && additions.isEmpty && recentLikes.isEmpty && discovery.isEmpty {
                         ContentUnavailableView {
                             Label("开始听歌", systemImage: "music.note")
@@ -604,37 +679,10 @@ struct RootView: View {
                             Button("导入歌单") { model.showImport = true }
                             Button("添加本地音乐") { model.chooseLocalAudio() }
                         }
-                    }
-                    if !model.tracks.isEmpty {
-                        shelf("最近播放", tracks: model.tracks, width: width, history: true)
-                    }
-                    if !frequent.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("常听歌单").font(.title3.bold())
-                                Image(systemName: "info.circle").foregroundStyle(.secondary)
-                                    .help("按歌单内歌曲累计收听时长排序，同一首歌可计入多个歌单。")
-                                    .accessibilityLabel("按歌单内歌曲累计收听时长排序")
-                                Spacer()
-                                Button("全部歌单") { navigate(.playlists) }.buttonStyle(.borderless)
-                            }
-                            playlistGrid(frequent)
-                        }
-                    }
-                    if !recentLikes.isEmpty {
-                        shelf("最近收藏", tracks: recentLikes, width: width, history: false)
-                    }
-                    if !discovery.isEmpty {
-                        shelf("随机发现", tracks: discovery, width: width, history: false, random: true)
-                    }
-                    if !additions.isEmpty {
-                        shelf("最近添加", tracks: additions, width: width, history: false)
-                    }
-                    if frequent.isEmpty && !model.libraryPlaylists.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("我的歌单").font(.title3.bold())
-                            playlistGrid(model.libraryPlaylists)
-                        }
+                    } else if !model.busy && visible.isEmpty {
+                        ContentUnavailableView {
+                            Label("当前模块暂无内容", systemImage: "square.grid.2x2")
+                        } actions: { Button("调整首页布局") { editingHome = true } }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -822,7 +870,7 @@ struct RootView: View {
     }
 
     private func playlistGrid(_ playlists: [Playlist]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 200), spacing: 16)], alignment: .leading, spacing: 18) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: gridDensity.size, maximum: gridDensity.size * 1.45), spacing: 16)], alignment: .leading, spacing: 18) {
             ForEach(playlists) { playlist in
                 Button {
                     if playlist.kind == "local" || playlist.kind == "downloads" { openLocalPlaylist(playlist) }

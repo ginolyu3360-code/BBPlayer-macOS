@@ -19,7 +19,7 @@ enum SettingsTopic: String, CaseIterable {
         case .audio: "播放与下载音轨 音量 响度 音频诊断 自动播放 启动 恢复 队列 AAC 无损 quality autoplay yinzhi"
         case .shortcuts: "按键 键盘 热键 快捷方式 shortcut hotkey"
         case .equalizer: "EQ 音效 频段 增益 equalizer"
-        case .lyrics: "歌词切换动画 平滑 舒展 即时 高亮 聚光 主题色 桌面悬浮歌词 桌面歌词 浮窗 锁定并点击穿透 显示翻译 显示罗马音 字体 字号 颜色 全局歌词偏移 延迟 蓝牙 时间 lyrics geci"
+        case .lyrics: "逐字高亮 歌词切换动画 平滑 舒展 即时 高亮 聚光 主题色 桌面悬浮歌词 桌面歌词 浮窗 锁定并点击穿透 显示翻译 显示罗马音 字体 字号 颜色 全局歌词偏移 延迟 蓝牙 时间 lyrics geci"
         case .visuals: "视觉 深色 浅色 主题 暗色 夜间 封面 唱片 纯色背景 背景动效 流光 潮汐 环流 控制区保持明亮 实时频谱 波形 进度条 theme dark waiguan"
         case .updates: "检查 版本 启动 update"
         case .downloads: "离线 download"
@@ -41,8 +41,13 @@ struct QuickAction: Identifiable {
     let keywords: String
     let target: Target
     var id: String {
-        if case .playlist(let playlist) = target { return "playlist-" + playlist.id }
-        return title
+        switch target {
+        case .playlist(let playlist): return "playlist-" + playlist.id
+        case .mute: return "mute"
+        case .playback: return "playback"
+        case .sleep: return "sleep"
+        default: return title
+        }
     }
 
     init(_ title: String, _ symbol: String, _ keywords: String, _ target: Target) {
@@ -56,7 +61,7 @@ struct QuickAction: Identifiable {
         query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains(String($0)) }
     }
 
-    @MainActor static func results(_ query: String, model: AppModel) -> [QuickAction] {
+    @MainActor static func results(_ query: String, model: AppModel, history: ActionHistory = ActionHistory()) -> [QuickAction] {
         let player = model.player
         var actions = [
             QuickAction("搜索歌曲", "magnifyingglass", "查找 search", .search),
@@ -82,8 +87,17 @@ struct QuickAction: Identifiable {
         actions.append(.init(player.preferences.volume == 0 ? "恢复音量" : "静音", "speaker.slash", "静音 mute 音量", .mute))
         actions += SettingsTopic.allCases.map { .init("设置 · " + $0.rawValue, "gearshape", $0.aliases, .settings($0)) }
         actions += model.localPlaylists.map { .init("歌单 · " + $0.title, "music.note.list", "", .playlist($0)) }
-        let hits = actions.filter { matches(query, in: $0.title + " " + $0.keywords) }
-        return hits.filter { matches(query, in: $0.title) } + hits.filter { !matches(query, in: $0.title) }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var scored: [(level: Int, rank: Int, index: Int)] = []
+        for (index, action) in actions.enumerated() {
+            guard let level = ActionHistory.matchLevel(term, title: action.title, aliases: action.keywords) else { continue }
+            scored.append((level, history.rank(action.id), index))
+        }
+        return scored.sorted {
+            if $0.level != $1.level { return $0.level < $1.level }
+            if $0.rank != $1.rank { return $0.rank > $1.rank }
+            return $0.index < $1.index
+        }.map { actions[$0.index] }
     }
 }
 
@@ -92,17 +106,31 @@ struct QuickActionPanel: View {
     let select: (QuickAction.Target) -> Void
     @State private var query = ""
     @State private var index = 0
+    @AppStorage(ActionHistory.key) private var historyData = Data()
+
+    private func update(_ change: (inout ActionHistory) -> Void) {
+        var history = ActionHistory(data: historyData)
+        change(&history)
+        historyData = history.data
+    }
+
+    private func run(_ action: QuickAction) {
+        update { $0.record(action.id) }
+        select(action.target)
+    }
+
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let actions = QuickAction.results(query, model: model)
+        let history = ActionHistory(data: historyData)
+        let actions = QuickAction.results(query, model: model, history: history)
         VStack(spacing: 0) {
             HStack {
                 Image(systemName: "command").foregroundStyle(.secondary)
                 TextField("搜索命令、歌单或设置", text: $query)
                     .textFieldStyle(.plain).font(.title3).focused($focused)
-                    .onSubmit { if actions.indices.contains(index) { select(actions[index].target) } }
+                    .onSubmit { if actions.indices.contains(index) { run(actions[index]) } }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Divider()
@@ -110,15 +138,33 @@ struct QuickActionPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(actions.enumerated()), id: \.element.id) { offset, action in
-                            Button { select(action.target) } label: {
-                                HStack {
-                                    Image(systemName: action.symbol).frame(width: 24)
-                                    Text(action.title).lineLimit(1)
-                                    Spacer()
-                                    if offset == index { Image(systemName: "return") }
-                                }.padding(9).contentShape(Rectangle())
-                                    .background(offset == index ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                            }.buttonStyle(.plain).id(action.id)
+                            HStack(spacing: 6) {
+                                Button { run(action) } label: {
+                                    HStack {
+                                        Image(systemName: action.symbol).frame(width: 24)
+                                        Text(action.title).lineLimit(1)
+                                        Spacer()
+                                        if let badge = history.badge(action.id) {
+                                            Text(badge).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        if offset == index { Image(systemName: "return") }
+                                    }.padding(9).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                let pinned = history.pins.contains(action.id)
+                                Button {
+                                    update { $0.togglePin(action.id) }
+                                    index = 0
+                                    focused = true
+                                } label: {
+                                    Image(systemName: pinned ? "pin.fill" : "pin")
+                                        .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
+                                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                                }.buttonStyle(.plain).help(pinned ? "取消固定" : "固定命令")
+                                    .accessibilityLabel((pinned ? "取消固定" : "固定") + action.title)
+                            }
+                            .padding(.trailing, 5)
+                            .background(offset == index ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                            .id(action.id)
                         }
                     }.padding(8)
                 }
@@ -127,7 +173,16 @@ struct QuickActionPanel: View {
                 .onChange(of: index) { _, value in if actions.indices.contains(value) { proxy.scrollTo(actions[value].id) } }
             }
             Divider()
-            Text("↑ ↓ 选择     ↩ 执行     Esc 关闭").font(.caption).foregroundStyle(.secondary).padding(10)
+            HStack {
+                Text("↑ ↓ 选择     ↩ 执行     Esc 关闭").foregroundStyle(.secondary)
+                Spacer()
+                Button("清除使用记录") {
+                    update { $0.uses = [] }
+                    index = 0
+                    focused = true
+                }.buttonStyle(.borderless).disabled(history.uses.isEmpty)
+                    .help("清除最近与常用记录，保留固定命令")
+            }.font(.caption).padding(12)
         }
         .frame(width: 510, height: 398)
         .onAppear { focused = true }
@@ -203,6 +258,7 @@ struct PlaylistOrganizer: View {
 
 struct PlayerAppearanceMenu: View {
     @Bindable var model: AppModel
+    @AppStorage("lyrics-character-highlight") private var characterHighlight = true
     @AppStorage("playback-disc-artwork") private var disc = false
     @AppStorage("playback-plain-background") private var plain = false
     @AppStorage("playback-always-show-controls") private var keepVisible = false
@@ -211,6 +267,7 @@ struct PlayerAppearanceMenu: View {
         Menu {
             LyricFocusPicker()
             LyricMotionPicker()
+            Toggle("逐字高亮", isOn: $characterHighlight)
             Divider()
             Toggle("唱片封面", isOn: $disc)
             Toggle("纯色背景", isOn: $plain)

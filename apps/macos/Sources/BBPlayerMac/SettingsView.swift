@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage(MacUpdates.checkOnLaunchKey) private var checkForUpdatesOnLaunch = true
     @Environment(\.colorScheme) private var scheme
     private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
+    @AppStorage("lyrics-character-highlight") private var characterHighlight = true
     @AppStorage("playback-disc-artwork") private var disc = false
     @AppStorage("playback-plain-background") private var plain = false
     @AppStorage("playback-always-show-controls") private var keepVisible = false
@@ -102,6 +103,7 @@ struct SettingsView: View {
             Section("歌词") {
                 LyricFocusPicker()
                 LyricMotionPicker()
+                Toggle("逐字高亮", isOn: $characterHighlight)
                 LyricPresentationSettings(model: model)
                 Toggle("桌面悬浮歌词", isOn: $model.player.preferences.floatingLyrics)
                 Toggle("锁定并点击穿透", isOn: $model.player.preferences.floatingLocked)

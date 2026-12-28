@@ -133,7 +133,7 @@ struct PlayerView: View {
                     trackDescription(compact: false, leading: true)
                     trackControls(showTransport: true, compact: false, width: column)
                 }
-                LyricsPanel(model: model, spacious: wide, subdued: quiet && hasLyrics, compactEmpty: !hasLyrics)
+                LyricsPanel(model: model, spacious: wide, subdued: quiet && hasLyrics, compactEmpty: !hasLyrics, immersive: immersive)
             }
             .frame(maxWidth: hasLyrics ? .infinity : 420)
         }
@@ -429,6 +429,7 @@ struct LyricsPanel: View {
     var spacious = false
     var subdued = false
     var compactEmpty = false
+    var immersive = false
     @State private var lyricSearch = ""
     @State private var manualText = ""
     @State private var showMatch = false
@@ -450,7 +451,7 @@ struct LyricsPanel: View {
                     lyricActions
                 }
             } else {
-                LyricScrollView(model: model, spacious: spacious)
+                LyricScrollView(model: model, spacious: spacious, immersive: immersive)
                 lyricActions
             }
         }
@@ -532,6 +533,7 @@ struct LyricsPanel: View {
 struct LyricScrollView: View {
     @Bindable var model: AppModel
     var spacious = false
+    var immersive = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(LyricFocusStyle.key) private var focusStyle = LyricFocusStyle.classic
@@ -625,7 +627,9 @@ struct LyricScrollView: View {
         }
     }
 
-    private var fontSize: Double { spacious ? presentation.fontSize : max(14, presentation.fontSize * 0.75) }
+    private var fontSize: Double {
+        spacious ? presentation.fontSize * (immersive ? 1.12 : 1) : max(14, presentation.fontSize * 0.75)
+    }
 
     private func emptyLyrics(awaitingTrack: Bool) -> some View {
         VStack(spacing: 8) {
@@ -644,7 +648,7 @@ struct LyricScrollView: View {
 
     private func lyric(_ line: LyricLine, active: Bool, distance: Int) -> some View {
         VStack(alignment: presentation.horizontalAlignment, spacing: 5) {
-            WordLine(line: line, active: active, accent: presentation.accent || focusStyle == .accent,
+            WordLine(line: line, active: active, accent: presentation.accent || focusStyle == .accent || immersive,
                      moving: model.mainWindowVisible && model.player.isPlaying && !reduceMotion) {
                 model.player.renderPosition + model.player.lyrics.offset + model.player.preferences.lyricOffset
             }
@@ -725,6 +729,28 @@ private struct LyricScrollObserver: NSViewRepresentable {
     func updateNSView(_ view: Anchor, context: Context) { view.onUserScroll = onUserScroll }
 }
 
+struct TimedText {
+    let sung: String
+    let current: String
+    let upcoming: String
+
+    // Interpolate within a timed word without splitting grapheme clusters.
+    init(_ word: LyricWord, at time: Double) {
+        let progress = word.highlightFraction(at: time)
+        guard progress > 0 && progress < 1, !word.text.isEmpty else {
+            sung = progress >= 1 ? word.text : ""
+            current = ""
+            upcoming = progress >= 1 ? "" : word.text
+            return
+        }
+        let count = word.text.count
+        let index = word.text.index(word.text.startIndex, offsetBy: min(count - 1, Int(progress * Double(count))))
+        sung = String(word.text[..<index])
+        current = String(word.text[index])
+        upcoming = String(word.text[word.text.index(after: index)...])
+    }
+}
+
 struct WordLine: View {
     @Environment(\.playbackColors) private var colors
     let line: LyricLine
@@ -732,6 +758,8 @@ struct WordLine: View {
     var accent = true
     var moving = false
     let position: () -> Double
+    @AppStorage("lyrics-character-highlight") private var characterHighlight = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         if line.words.isEmpty || !active {
@@ -740,7 +768,15 @@ struct WordLine: View {
             TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !moving)) { _ in
                 let time = position()
                 line.words.reduce(Text("")) { result, word in
-                    result + Text(word.text).foregroundColor(wordColor(word.highlightFraction(at: time)))
+                    let fraction = word.highlightFraction(at: time)
+                    guard characterHighlight && !reduceMotion && fraction > 0 && fraction < 1 else {
+                        return result + Text(word.text).foregroundColor(wordColor(fraction))
+                    }
+                    let parts = TimedText(word, at: time)
+                    let sung = Text(parts.sung).foregroundColor(wordColor(1))
+                    let current = Text(parts.current).foregroundColor(wordColor(1)).underline()
+                    let upcoming = Text(parts.upcoming).foregroundColor(wordColor(0))
+                    return result + sung + current + upcoming
                 }
                 .accessibilityLabel(line.text)
             }

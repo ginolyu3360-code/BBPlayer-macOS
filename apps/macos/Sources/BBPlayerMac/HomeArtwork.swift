@@ -12,6 +12,18 @@ extension AppModel {
     }
 }
 
+enum MosaicTile {
+    static func frames(count: Int, side: CGFloat) -> [CGRect] {
+        let half = side / 2
+        return (0..<min(4, max(0, count))).map { index in
+            let fullHeight = count == 2 || (count == 3 && index == 0)
+            let right = count == 3 ? index > 0 : index % 2 == 1
+            return CGRect(x: right ? half : 0, y: index >= 2 ? half : 0,
+                          width: count == 1 ? side : half, height: fullHeight || count == 1 ? side : half)
+        }
+    }
+}
+
 struct PlaylistMosaic: View {
     let model: AppModel
     let playlist: Playlist
@@ -28,11 +40,12 @@ struct PlaylistMosaic: View {
                     Artwork(url: url, radius: 0)
                 } else if covers.count > 1 {
                     GeometryReader { [covers] proxy in
-                        let side = proxy.size.width / 2
-                        ForEach(0..<4, id: \.self) { i in
-                            Artwork(url: covers[i % covers.count], radius: 0)
-                                .frame(width: side, height: side)
-                                .offset(x: CGFloat(i % 2) * side, y: CGFloat(i / 2) * side)
+                        let tiles = MosaicTile.frames(count: covers.count, side: proxy.size.width)
+                        ForEach(tiles.indices, id: \.self) { i in
+                            let tile = tiles[i]
+                            Artwork(url: covers[i], radius: 0)
+                                .frame(width: tile.width, height: tile.height).clipped()
+                                .offset(x: tile.minX, y: tile.minY)
                         }
                     }
                 } else {
