@@ -81,7 +81,7 @@ struct SettingsView: View {
                 Toggle("锁定并点击穿透", isOn: $model.player.preferences.floatingLocked)
                 Toggle("显示翻译", isOn: $model.player.preferences.showTranslation)
                 Toggle("显示罗马音", isOn: $model.player.preferences.showRomanization)
-                HStack { Text("歌词偏移"); Spacer(); TextField("秒", value: $model.player.preferences.lyricOffset, format: .number.precision(.fractionLength(1))).frame(width: 80); Text("秒") }
+                HStack { Text("全局歌词偏移"); Spacer(); TextField("秒", value: $model.player.preferences.lyricOffset, format: .number.precision(.fractionLength(1))).frame(width: 80); Text("秒") }
             }
             Section("更新") { Toggle("打开 BBPlayer 时检查更新", isOn: $checkForUpdatesOnLaunch) }
             Section("视觉") {

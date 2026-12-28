@@ -2,6 +2,19 @@ import AppKit
 import BBPlayerCore
 import SwiftUI
 
+extension PlaybackSnapshot {
+    func skipHelp(forward: Bool) -> String {
+        let label = forward ? "下一首" : "上一首"
+        guard queue.indices.contains(index) else { return label }
+        if forward && shuffled && queue.count > 1 { return "下一首 · 随机播放" }
+        let target = forward ? index + 1 : max(index - 1, 0)
+        if target == queue.count && repeatMode != .queue { return "已到队尾，点击暂停" }
+        let track = queue[target % queue.count]
+        let name = track.artist.isEmpty ? track.title : "\(track.title) · \(track.artist)"
+        return forward ? "下一首：\(name)" : "上一首：\(name)\n播放超过 3 秒时先回到本首开头"
+    }
+}
+
 struct PlayerView: View {
     @Bindable var model: AppModel
     var immersive = false
@@ -201,10 +214,10 @@ struct PlayerView: View {
     private var transport: some View {
         let player = model.player
         return HStack(spacing: 5) {
-            CircleControl(symbol: "backward.end.fill", label: "上一首") { player.previous() }
+            CircleControl(symbol: "backward.end.fill", label: "上一首", helpText: player.snapshot.skipHelp(forward: false)) { player.previous() }
             CircleControl(symbol: player.isPlaybackRequested ? "pause.fill" : "play.fill",
                           label: player.isPlaybackRequested ? "暂停" : "播放", prominent: true) { player.toggle() }
-            CircleControl(symbol: "forward.end.fill", label: "下一首") { player.next() }
+            CircleControl(symbol: "forward.end.fill", label: "下一首", helpText: player.snapshot.skipHelp(forward: true)) { player.next() }
         }
         .fixedSize()
         .disabled(player.currentTrack == nil)
@@ -366,6 +379,44 @@ private struct RecordArtwork: View {
     }
 }
 
+private struct LyricTimingControls: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let player = model.player
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("歌词时间").font(.headline)
+                Spacer()
+                Text("合计 \(player.lyrics.offset + player.preferences.lyricOffset, specifier: "%+.2f") 秒")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            timingRow("本首", value: player.lyrics.offset, set: model.setTrackLyricOffset)
+                .disabled(player.lyrics.lines.isEmpty)
+            timingRow("全局", value: player.preferences.lyricOffset) { player.preferences.lyricOffset = $0 }
+            Text("歌词出现太晚时选提前，太早时选延后。每次调整 0.1 秒。全局设置适用于所有歌曲，可补偿蓝牙延迟。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack {
+                Toggle("显示翻译", isOn: $model.player.preferences.showTranslation)
+                Spacer()
+                Toggle("显示罗马音", isOn: $model.player.preferences.showRomanization)
+            }.toggleStyle(.checkbox)
+        }.padding(16).frame(width: 332)
+    }
+
+    private func timingRow(_ title: String, value: Double, set: @escaping (Double) -> Void) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Button("延后") { set(value - 0.1) }.accessibilityLabel(title + "歌词延后")
+            Text("\(value, specifier: "%+.2f") 秒").monospacedDigit().frame(minWidth: 65)
+            Button("提前") { set(value + 0.1) }.accessibilityLabel(title + "歌词提前")
+            Button("归零") { set(0) }.disabled(value == 0).accessibilityLabel(title + "偏移归零")
+        }.controlSize(.small)
+    }
+}
+
 struct LyricsPanel: View {
     @Bindable var model: AppModel
     var spacious = false
@@ -374,6 +425,7 @@ struct LyricsPanel: View {
     @State private var lyricSearch = ""
     @State private var manualText = ""
     @State private var showMatch = false
+    @State private var showTiming = false
     @State private var controlsHovered = false
     @State private var lyricSearchTask: Task<Void, Never>?
 
@@ -399,6 +451,7 @@ struct LyricsPanel: View {
         .onChange(of: model.player.currentTrack?.id) { _, _ in
             lyricSearchTask?.cancel()
             showMatch = false
+            showTiming = false
         }
     }
 
@@ -411,16 +464,22 @@ struct LyricsPanel: View {
                 Button("匹配歌词", action: beginMatch)
             }
             Spacer(minLength: 0)
-            HStack(spacing: 2) {
-                Button { model.adjustLyricOffset(-0.1) } label: { ToolIcon(symbol: "minus") }
-                    .help("歌词偏移减 0.1 秒").accessibilityLabel("歌词偏移减 0.1 秒")
-                Text("\(model.player.lyrics.offset + model.player.preferences.lyricOffset, specifier: "%+.1f")s")
-                    .font(.caption.monospacedDigit())
-                Button { model.adjustLyricOffset(0.1) } label: { ToolIcon(symbol: "plus") }
-                    .help("歌词偏移加 0.1 秒").accessibilityLabel("歌词偏移加 0.1 秒")
-            }
-            .background(.primary.opacity(0.06), in: Capsule())
-            .fixedSize()
+            HStack(spacing: 0) {
+                Button { model.setTrackLyricOffset(model.player.lyrics.offset - 0.1) } label: { ToolIcon(symbol: "minus") }
+                    .disabled(model.player.lyrics.lines.isEmpty)
+                    .help("本首歌词延后 0.1 秒").accessibilityLabel("本首歌词延后 0.1 秒")
+                Button { showTiming.toggle() } label: {
+                    Label("\(model.player.lyrics.offset + model.player.preferences.lyricOffset, specifier: "%+.2f") 秒",
+                          systemImage: "slider.horizontal.3")
+                        .font(.callout.monospacedDigit()).padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(.primary.opacity(0.06), in: Capsule())
+                }
+                .help("调整歌词时间和显示").accessibilityLabel("歌词时间与显示")
+                .popover(isPresented: $showTiming) { LyricTimingControls(model: model) }
+                Button { model.setTrackLyricOffset(model.player.lyrics.offset + 0.1) } label: { ToolIcon(symbol: "plus") }
+                    .disabled(model.player.lyrics.lines.isEmpty)
+                    .help("本首歌词提前 0.1 秒").accessibilityLabel("本首歌词提前 0.1 秒")
+            }.fixedSize()
         }
         .buttonStyle(.borderless)
         .padding(compactEmpty ? 0 : 10)
@@ -761,9 +820,9 @@ struct PlaybackBar: View {
                     CircleControl(symbol: "shuffle", label: "随机播放", active: player.snapshot.shuffled) {
                         model.togglePlaybackShuffle()
                     }
-                    CircleControl(symbol: "backward.end.fill", label: "上一首") { player.previous() }
+                    CircleControl(symbol: "backward.end.fill", label: "上一首", helpText: player.snapshot.skipHelp(forward: false)) { player.previous() }
                     CircleControl(symbol: player.isPlaybackRequested ? "pause.fill" : "play.fill", label: player.isPlaybackRequested ? "暂停" : "播放", prominent: true) { player.toggle() }
-                    CircleControl(symbol: "forward.end.fill", label: "下一首") { player.next() }
+                    CircleControl(symbol: "forward.end.fill", label: "下一首", helpText: player.snapshot.skipHelp(forward: true)) { player.next() }
                     CircleControl(symbol: player.snapshot.repeatMode == .track ? "repeat.1" : "repeat", label: model.repeatLabel, active: player.snapshot.repeatMode != .off) {
                         model.cyclePlaybackRepeat()
                     }

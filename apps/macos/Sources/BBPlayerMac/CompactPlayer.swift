@@ -98,11 +98,11 @@ struct CompactPlayerView: View {
             }.buttonStyle(.plain)
             PlaybackTimeline(model: model)
             HStack {
-                Button { player.previous() } label: { ToolIcon(symbol: "backward.end.fill") }.help("上一首").accessibilityLabel("上一首")
+                Button { player.previous() } label: { ToolIcon(symbol: "backward.end.fill") }.help(player.snapshot.skipHelp(forward: false)).accessibilityLabel("上一首")
                 Button { player.toggle() } label: { ToolIcon(symbol: player.isPlaybackRequested ? "pause.fill" : "play.fill") }
                     .help(player.isPlaybackRequested ? "暂停" : "播放").accessibilityLabel(player.isPlaybackRequested ? "暂停" : "播放")
                     .foregroundStyle(colors.ink).background(colors.accent, in: Circle())
-                Button { player.next() } label: { ToolIcon(symbol: "forward.end.fill") }.help("下一首").accessibilityLabel("下一首")
+                Button { player.next() } label: { ToolIcon(symbol: "forward.end.fill") }.help(player.snapshot.skipHelp(forward: true)).accessibilityLabel("下一首")
                 Spacer()
                 Image(systemName: "speaker.wave.2")
                 Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 80).accessibilityLabel("音量")

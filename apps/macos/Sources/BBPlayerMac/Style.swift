@@ -231,6 +231,7 @@ struct CircleControl: View {
     var large = false
     var active = false
     var prominent = false
+    var helpText: String? = nil
     var action: () -> Void
     @Environment(\.playbackColors) private var colors
     var body: some View {
@@ -240,7 +241,7 @@ struct CircleControl: View {
                 .foregroundStyle(prominent ? colors.ink : active ? colors.accent : .primary)
                 .background(prominent ? colors.accent : large || active ? colors.selection : .clear, in: Circle())
                 .contentShape(Circle()).modifier(ControlHover())
-        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+        }.buttonStyle(.plain).help(helpText ?? label).accessibilityLabel(label)
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

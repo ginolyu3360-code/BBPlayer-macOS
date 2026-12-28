@@ -871,11 +871,21 @@ struct BilibiliCredentialAccess {
         }
         historyDate = date; historyEvents = []; tracks = []; hasMore = false; page = 1; loadSection()
     }
-    func createPlaylist(_ title: String, summary: String? = nil) {
-        guard !isRestoringLibrary else { return }
-        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        do { try database.savePlaylist(Playlist(title: title, summary: summary), tracks: []); localPlaylists = try database.playlists(); if section == .playlists { loadSection() } }
-        catch { message = error.localizedDescription }
+    @discardableResult
+    func createPlaylist(_ title: String, summary: String? = nil, tracks: [Track] = []) -> Bool {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isRestoringLibrary, !name.isEmpty else { return false }
+        let playlist = Playlist(title: name, summary: summary)
+        do { try database.savePlaylist(playlist, tracks: tracks) }
+        catch { message = error.localizedDescription; return false }
+        do {
+            localPlaylists = try database.playlists()
+            if section == .playlists && openedPlaylist == nil { loadSection() }
+            if !tracks.isEmpty, let saved = localPlaylists.first(where: { $0.id == playlist.id }) {
+                notice = "已保存到「\(name)」 · \(saved.count) 首"
+            }
+        } catch { message = error.localizedDescription }
+        return true
     }
     func renamePlaylist(_ playlist: Playlist, title: String, summary: String? = nil) {
         guard !isRestoringLibrary else { return }
@@ -1030,9 +1040,10 @@ struct BilibiliCredentialAccess {
         guard let track = player.currentTrack else { return }
         try database.saveLyrics(document, trackID: track.id, track: track); player.setLyrics(document); lyricMessage = nil
     }
-    func adjustLyricOffset(_ delta: Double) {
-        guard !isRestoringLibrary else { return }
-        var document = player.lyrics; document.offset += delta
+    func setTrackLyricOffset(_ seconds: Double) {
+        guard !isRestoringLibrary, seconds.isFinite, !player.lyrics.lines.isEmpty else { return }
+        var document = player.lyrics
+        document.offset = seconds
         do { try applyLyrics(document) } catch { message = error.localizedDescription }
     }
     func searchLyrics(_ query: String) async {

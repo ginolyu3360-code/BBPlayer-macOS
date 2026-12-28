@@ -5,6 +5,55 @@ import BBPlayerCore
 @testable import BBPlayerMac
 
 final class LibraryViewTests: XCTestCase {
+    func testSkipHelpRespectsQueueBoundariesAndShuffle() {
+        var saved = PlaybackSnapshot()
+        XCTAssertEqual(saved.skipHelp(forward: true), "下一首")
+        saved.queue = [Track(bvid: "a", title: "First"), Track(bvid: "b", title: "Second", artist: "Band")]
+        XCTAssertTrue(saved.skipHelp(forward: true).contains("Second · Band"))
+        saved.index = 1
+        XCTAssertTrue(saved.skipHelp(forward: true).contains("First"))
+        saved.repeatMode = .off
+        XCTAssertTrue(saved.skipHelp(forward: true).contains("暂停"))
+        saved.shuffled = true
+        XCTAssertTrue(saved.skipHelp(forward: true).contains("随机"))
+        XCTAssertTrue(saved.skipHelp(forward: false).contains("First"))
+    }
+
+    @MainActor func testSaveFilteredQueueAndIndependentLyricOffsets() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var saved = PlaybackSnapshot()
+        let a = Track(bvid: "a", title: "First", artist: "Band")
+        let b = Track(bvid: "b", title: "Second", artist: "Band")
+        saved.queue = [b, Track(bvid: "c", title: "Other"), a, b]
+        saved.index = 2
+        saved.position = 12
+        try LibraryDatabase(url: root.appendingPathComponent("library.sqlite")).saveState(saved, key: "playback")
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        let tracks = QueueRow.rows(model.player.snapshot.queue, matching: "band").map(\.track)
+        XCTAssertFalse(model.createPlaylist("  ", tracks: tracks))
+        XCTAssertTrue(model.createPlaylist("  Mix  ", tracks: tracks))
+        let playlist = try XCTUnwrap(model.localPlaylists.first { $0.title == "Mix" })
+        XCTAssertEqual(playlist.count, 2)
+        XCTAssertEqual(try model.database.tracks(playlistID: playlist.id).map(\.id), [b.id, a.id])
+        XCTAssertEqual(model.player.snapshot.queue, saved.queue)
+        XCTAssertEqual(model.player.currentTrack?.id, a.id)
+        XCTAssertEqual(model.player.position, 12)
+        model.setTrackLyricOffset(0.1)
+        XCTAssertNil(try model.database.lyrics(trackID: a.id))
+        model.player.preferences.lyricOffset = -0.2
+        try model.applyLyrics(LyricDocument(lines: [LyricLine(start: 1, text: "Line")]))
+        model.setTrackLyricOffset(0.3)
+        XCTAssertEqual(try model.database.lyrics(trackID: a.id)?.offset, 0.3)
+        XCTAssertEqual(model.player.lyrics.index(at: 0.95 + model.player.preferences.lyricOffset), 0)
+        model.setTrackLyricOffset(0)
+        XCTAssertEqual(model.player.preferences.lyricOffset, -0.2)
+        XCTAssertNil(model.player.lyrics.index(at: 0.95 + model.player.preferences.lyricOffset))
+    }
+
     func testFilteredQueuePreservesDuplicateIdentityAndOriginalIndices() {
         let song = Track(bvid: "BV123", title: "夜曲", artist: "Jay")
         var live = song

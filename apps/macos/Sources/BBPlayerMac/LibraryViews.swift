@@ -27,11 +27,45 @@ struct QueueRow: Identifiable {
     }
 }
 
+private struct QueuePlaylistForm: View {
+    let model: AppModel
+    let tracks: [Track]
+    let filtering: Bool
+    @State private var title: String
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: AppModel, tracks: [Track], query: String) {
+        self.model = model
+        self.tracks = tracks
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        filtering = !name.isEmpty
+        _title = State(initialValue: name)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(filtering ? "将筛选结果存为歌单" : "将播放队列存为歌单").font(.headline)
+            Text("共 \(tracks.count) 首，按队列顺序保存，重复歌曲只保留一次。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("歌单名称", text: $title)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    if model.createPlaylist(title, tracks: tracks) { dismiss() }
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(tracks.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(16).frame(width: 290)
+    }
+}
+
 struct QueueView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.playbackColors) private var colors
     @Bindable var model: AppModel
 
+    @State private var savingQueue = false
     @State private var query = ""
     private struct ScrollRequest: Equatable {
         let query: String
@@ -54,6 +88,18 @@ struct QueueView: View {
                     Text(filtering ? "匹配 \(rows.count) / \(queue.count) 首" : "当前 \(player.snapshot.index + 1) / \(queue.count) 首")
                         .monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
+                    Button {
+                        savingQueue = true
+                    } label: {
+                        Image(systemName: "text.badge.plus").frame(width: 24, height: 22)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(filtering ? "将筛选结果存为歌单" : "将播放队列存为歌单")
+                    .accessibilityLabel("存为歌单")
+                    .disabled(rows.isEmpty || model.isRestoringLibrary)
+                    .popover(isPresented: $savingQueue) {
+                        QueuePlaylistForm(model: model, tracks: rows.map(\.track), query: query)
+                    }
                     Button {
                         query = ""
                         locateRevision += 1
