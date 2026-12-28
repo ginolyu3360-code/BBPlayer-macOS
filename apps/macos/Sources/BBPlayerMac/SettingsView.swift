@@ -22,7 +22,7 @@ struct SettingsView: View {
 
         var topics: [SettingsTopic] {
             switch self {
-            case .playback: [.audio, .equalizer]
+            case .playback: [.audio, .shortcuts, .equalizer]
             case .appearance: [.lyrics, .updates, .visuals]
             case .storage: [.downloads, .cache]
             case .account: [.account]
@@ -94,10 +94,13 @@ struct SettingsView: View {
                 Toggle("启动后自动播放恢复的队列", isOn: $model.player.preferences.autoplay)
                 Text("默认关闭。关闭主窗口后继续播放，从菜单栏唤回；退出应用停止播放。").font(.caption).foregroundStyle(.secondary)
             }
+        case .shortcuts:
+            PlaybackBindingSettings(model: model)
         case .equalizer:
             EqualizerSettingsView(model: model)
         case .lyrics:
             Section("歌词") {
+                LyricFocusPicker()
                 LyricPresentationSettings(model: model)
                 Toggle("桌面悬浮歌词", isOn: $model.player.preferences.floatingLyrics)
                 Toggle("锁定并点击穿透", isOn: $model.player.preferences.floatingLocked)

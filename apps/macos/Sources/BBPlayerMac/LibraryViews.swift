@@ -284,10 +284,14 @@ struct DownloadsView: View {
 struct HistoryView: View {
     @Bindable var model: AppModel
     @State private var showAnnualListening = false
+    @State private var showMix = false
     var body: some View {
         MusicScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Button("年度听歌报告", systemImage: "chart.bar") { showAnnualListening = true }
+                HStack {
+                    Button("听歌洞察", systemImage: "chart.line.uptrend.xyaxis") { showMix = true }
+                    Button("年度听歌报告", systemImage: "chart.bar") { showAnnualListening = true }
+                }
                 if let summary = model.summary {
                     HStack(spacing: 35) {
                         metric("累计收听", value: String(format: "%.1f 小时", summary.seconds / 3600))
@@ -336,6 +340,7 @@ struct HistoryView: View {
                 }
             }.padding(28)
         }
+        .sheet(isPresented: $showMix) { ListeningMix(model: model) }
         .sheet(isPresented: $showAnnualListening) { AnnualListeningView(database: model.database) }
     }
     private func metric(_ label: String, value: String) -> some View { VStack(alignment: .leading, spacing: 7) { Text(value).font(.title.bold()); Text(label).font(.caption).foregroundStyle(.secondary) } }

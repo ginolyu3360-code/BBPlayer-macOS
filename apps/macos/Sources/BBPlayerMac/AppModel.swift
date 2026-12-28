@@ -157,6 +157,9 @@ struct BilibiliCredentialAccess {
     var notice: String?
     var message: String?
     var lyricMessage: String?
+    var playbackBindings: PlaybackBindings {
+        didSet { accountDefaults.set(playbackBindings.keys, forKey: PlaybackBindings.key) }
+    }
     var settingsQuery = ""
     var showPlayer = false
     var playbackPanel: PlaybackPanel?
@@ -225,6 +228,7 @@ struct BilibiliCredentialAccess {
          biliCredentials: BilibiliCredentialAccess = .silent) throws {
         self.biliCredentials = biliCredentials
         self.accountDefaults = accountDefaults
+        playbackBindings = PlaybackBindings(accountDefaults.dictionary(forKey: PlaybackBindings.key) as? [String: String] ?? [:])
         self.playlistSortDefaults = playlistSortDefaults
         let root = try dataRoot ?? QAOptions.dataRoot ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("com.bbplayer.macos", isDirectory: true)
         playlistCoverDirectory = root.appendingPathComponent("playlist-covers", isDirectory: true)

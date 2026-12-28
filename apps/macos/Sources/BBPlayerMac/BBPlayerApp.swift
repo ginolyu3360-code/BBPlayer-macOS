@@ -85,18 +85,20 @@ import Sparkle
 private struct PlaybackCommands: Commands {
     let model: AppModel?
 
+    private var bindings: PlaybackBindings { model?.playbackBindings ?? PlaybackBindings() }
+
     var body: some Commands {
         CommandMenu("播放") {
             Group {
                 Button("播放 / 暂停（空格）") { model?.player.toggle() }
-                    .keyboardShortcut(.space, modifiers: [.command, .shift])
-                Button("上一首") { model?.player.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
-                Button("下一首") { model?.player.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
+                    .keyboardShortcut(bindings.shortcut(.toggle))
+                Button("上一首") { model?.player.previous() }.keyboardShortcut(bindings.shortcut(.previous))
+                Button("下一首") { model?.player.next() }.keyboardShortcut(bindings.shortcut(.next))
                 Button("快退 15 秒") { model?.player.jump(-15) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 Button("快进 15 秒") { model?.player.jump(15) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 Divider()
-                Button("切换随机播放") { model?.togglePlaybackShuffle() }.keyboardShortcut("s", modifiers: [.command, .shift])
-                Button("切换循环模式") { model?.cyclePlaybackRepeat() }.keyboardShortcut("r")
+                Button("切换随机播放") { model?.togglePlaybackShuffle() }.keyboardShortcut(bindings.shortcut(.shuffle))
+                Button("切换循环模式") { model?.cyclePlaybackRepeat() }.keyboardShortcut(bindings.shortcut(.cycle))
                 Button(model?.currentTrackIsLiked == true ? "取消喜欢" : "喜欢当前歌曲") { model?.toggleCurrentTrackLike() }
                     .keyboardShortcut("d")
                     .disabled(model?.player.currentTrack?.source != "bilibili")
@@ -106,10 +108,10 @@ private struct PlaybackCommands: Commands {
             Group {
                 Button("提高音量") { model?.adjustVolume(by: 0.05) }.keyboardShortcut(.upArrow, modifiers: .command)
                 Button("降低音量") { model?.adjustVolume(by: -0.05) }.keyboardShortcut(.downArrow, modifiers: .command)
-                Button(model?.player.preferences.volume == 0 ? "恢复音量" : "静音") { model?.toggleMute() }.keyboardShortcut("0")
+                Button(model?.player.preferences.volume == 0 ? "恢复音量" : "静音") { model?.toggleMute() }.keyboardShortcut(bindings.shortcut(.mute))
                 Divider()
-                Button("显示或隐藏播放详情") { model?.showPlayer.toggle() }.keyboardShortcut("i")
-                Button("迷你播放器") { model?.compactPlayer.toggle() }.keyboardShortcut("m", modifiers: [.command, .shift])
+                Button("显示或隐藏播放详情") { model?.showPlayer.toggle() }.keyboardShortcut(bindings.shortcut(.detail))
+                Button("迷你播放器") { model?.compactPlayer.toggle() }.keyboardShortcut(bindings.shortcut(.mini))
             }
             .disabled(model == nil || model?.isRestoringLibrary == true)
         }

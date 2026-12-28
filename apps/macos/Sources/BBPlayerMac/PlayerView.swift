@@ -534,6 +534,8 @@ struct LyricScrollView: View {
     var spacious = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(LyricFocusStyle.key) private var focusStyle = LyricFocusStyle.classic
+    @Environment(\.playbackColors) private var focusColors
     @State private var following = true
     private var presentation: LyricPresentation { (model.player.preferences.lyricPresentation ?? LyricPresentation()).normalized }
     private var position: Double { model.player.position + model.player.preferences.lyricOffset }
@@ -640,11 +642,12 @@ struct LyricScrollView: View {
 
     private func lyric(_ line: LyricLine, active: Bool, distance: Int) -> some View {
         VStack(alignment: presentation.horizontalAlignment, spacing: 5) {
-            WordLine(line: line, active: active, accent: presentation.accent,
+            WordLine(line: line, active: active, accent: presentation.accent || focusStyle == .accent,
                      moving: model.mainWindowVisible && model.player.isPlaying && !reduceMotion) {
                 model.player.renderPosition + model.player.lyrics.offset + model.player.preferences.lyricOffset
             }
             .font(.system(size: fontSize, weight: .semibold, design: presentation.fontDesign))
+            .foregroundStyle(active && focusStyle == .accent && contrast == .standard ? focusColors.accent : Color.primary)
             if model.player.preferences.showRomanization, let roman = line.romanization {
                 Text(roman).font(.system(size: fontSize * presentation.translationRatio, design: presentation.fontDesign))
                     .foregroundStyle(.secondary)
@@ -661,6 +664,15 @@ struct LyricScrollView: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: presentation.frameAlignment)
         .padding(.vertical, 3)
+        .padding(.horizontal, focusStyle == .spotlight ? 9 : 0)
+        .background {
+            if active && focusStyle == .spotlight {
+                RoundedRectangle(cornerRadius: 9).fill(focusColors.selection)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(focusColors.accent).frame(width: 3).padding(.vertical, 4)
+                    }
+            }
+        }
         .opacity(following ? LyricPresentation.rowOpacity(distance: distance, increasedContrast: contrast == .increased) : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: distance)
         .contentShape(Rectangle())

@@ -15,6 +15,7 @@ struct RootView: View {
     @State private var showingCommands = false
     @State private var pendingCommand: QuickAction.Target?
     @State private var organizing = false
+    @State private var showMix = false
     @State private var immersive = false
     @State private var revealHeader = true
     @State private var pointerAtTop = false
@@ -192,6 +193,7 @@ struct RootView: View {
                 showingCommands = false
             }
         }
+        .sheet(isPresented: $showMix) { ListeningMix(model: model) }
         .sheet(isPresented: $organizing) { PlaylistOrganizer(model: model) }
         .preferredColorScheme(model.appearanceScheme)
         .alert(editingFolder == nil ? "新建文件夹" : "重命名文件夹", isPresented: $showFolderEditor) {
@@ -472,6 +474,10 @@ struct RootView: View {
                         PlaylistControls(model: model, playlist: playlist, playlistMenu: playlistMenu(playlist))
                     }
                 } else if model.section == .playlists || model.section == .home {
+                    if model.section == .playlists {
+                        Button { showMix = true } label: { ToolIcon(symbol: "sparkles") }
+                            .help("智能歌单").accessibilityLabel("智能歌单")
+                    }
                     if model.section == .playlists && !model.localPlaylists.isEmpty {
                         Button { organizing = true } label: { Label("批量整理", systemImage: "checklist") }
                     }
@@ -1003,6 +1009,7 @@ struct RootView: View {
             if model.player.pauseAtTrackEnd { model.player.setSleepTimer(minutes: nil) }
             else { model.player.setPauseAtTrackEnd() }
         case .playlist(let playlist): model.playbackPanel = nil; openLocalPlaylist(playlist)
+        case .insights: showMix = true
         case .organize: organizing = true
         case .settings(let topic): model.settingsQuery = topic.rawValue; openSettings()
         }
