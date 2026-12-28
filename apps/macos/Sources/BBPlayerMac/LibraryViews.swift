@@ -2,7 +2,7 @@ import BBPlayerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct QueueRow: Identifiable {
+struct QueueRow: Identifiable {
     struct ID: Hashable {
         let source: String
         let occurrence: Int
@@ -12,11 +12,16 @@ private struct QueueRow: Identifiable {
     let index: Int
     let track: Track
 
-    static func rows(_ queue: [Track]) -> [QueueRow] {
+    static func rows(_ queue: [Track], matching query: String = "") -> [QueueRow] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         var seen: [String: Int] = [:]
-        return queue.enumerated().map { index, track in
+        return queue.enumerated().compactMap { index, track in
             let occurrence = seen[track.id, default: 0]
             seen[track.id] = occurrence + 1
+            guard terms.allSatisfy({ term in
+                track.title.localizedStandardContains(term) || track.artist.localizedStandardContains(term)
+                    || track.bvid.localizedStandardContains(term)
+            }) else { return nil }
             return QueueRow(id: ID(source: track.id, occurrence: occurrence), index: index, track: track)
         }
     }
@@ -27,44 +32,113 @@ struct QueueView: View {
     @Environment(\.playbackColors) private var colors
     @Bindable var model: AppModel
 
+    @State private var query = ""
+    private struct ScrollRequest: Equatable {
+        let query: String
+        let revision: Int
+    }
+    @State private var locateRevision = 0
+    private var filtering: Bool { query.contains { !$0.isWhitespace } }
+
     var body: some View {
         let player = model.player
-        if player.snapshot.queue.isEmpty {
+        let queue = player.snapshot.queue
+        if queue.isEmpty {
             ContentUnavailableView("播放队列为空", systemImage: "list.bullet",
                                    description: Text("播放歌曲，或从歌曲菜单加入队列。"))
         } else {
-            let rows = QueueRow.rows(player.snapshot.queue)
-            List {
-                ForEach(rows) { row in
-                    let index = row.index, track = row.track
-                    let current = index == player.snapshot.index
-                    HStack(spacing: 8) {
-                        Image(systemName: current ? "speaker.wave.2.fill" : "line.3.horizontal")
-                            .frame(width: 18)
-                            .accessibilityLabel(current ? "正在播放" : "拖动调整顺序")
-                        Artwork(url: track.coverURL, radius: 6, seed: track.id, thumbnail: true)
-                            .frame(width: 34, height: 34)
-                        Button { player.skip(to: index) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title).lineLimit(1)
-                                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain).help(track.title + " · " + track.artist)
-                        ActionMenu(title: "队列操作") {
-                            Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
-                            Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
-                            Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
-                        }
-                    }.padding(.vertical, 5)
-                    .listRowBackground(current ? colors.selection : Color.clear)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: current)
-                    .background { if index == 0 { OverlayScroller() } }
-                }.onMove { offsets, destination in
-                    player.moveQueue(fromOffsets: offsets, toOffset: destination)
+            let rows = QueueRow.rows(queue, matching: query)
+            VStack(spacing: 8) {
+                MusicSearchField(placeholder: "筛选歌曲、歌手或 BV 号", text: $query)
+                HStack {
+                    Text(filtering ? "匹配 \(rows.count) / \(queue.count) 首" : "当前 \(player.snapshot.index + 1) / \(queue.count) 首")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        query = ""
+                        locateRevision += 1
+                    } label: {
+                        Label("定位当前", systemImage: "scope")
+                    }.buttonStyle(.borderless)
+                }.font(.callout)
+            }.padding(.horizontal, 12).padding(.vertical, 8)
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(rows) { row in
+                        queueItem(row).moveDisabled(filtering)
+                    }.onMove { offsets, destination in
+                        guard !filtering else { return }
+                        player.moveQueue(fromOffsets: offsets, toOffset: destination)
+                    }
                 }
-            }.listStyle(.plain).scrollContentBackground(.hidden)
-                .animation(reduceMotion || rows.count > 300 ? nil : .easeInOut(duration: 0.2), value: rows.map(\.id))
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .animation(reduceMotion || filtering || rows.count > 300 ? nil : .easeInOut(duration: 0.2), value: rows.map(\.id))
+                .overlay {
+                    if rows.isEmpty {
+                        ContentUnavailableView {
+                            Label("队列中没有匹配的歌曲", systemImage: "magnifyingglass")
+                        } actions: {
+                            Button("清除筛选") { query = "" }
+                        }
+                    }
+                }
+                .task(id: ScrollRequest(query: query, revision: locateRevision)) {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    if filtering {
+                        if let first = rows.first { proxy.scrollTo(first.id, anchor: .top) }
+                    } else if rows.indices.contains(player.snapshot.index) {
+                        let target = rows[player.snapshot.index].id
+                        proxy.scrollTo(target, anchor: .center)
+                        // Correct estimated row heights after the drawer's 200 ms transition.
+                        try? await Task.sleep(for: .milliseconds(locateRevision == 0 && !reduceMotion ? 280 : 100))
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(target, anchor: .center)
+                    }
+                }
+            }
         }
+    }
+
+    private func queueItem(_ row: QueueRow) -> some View {
+        let player = model.player
+        let index = row.index, track = row.track
+        let current = index == player.snapshot.index
+        return HStack(spacing: 8) {
+            if filtering && !current {
+                Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                Image(systemName: current ? "speaker.wave.2.fill" : "line.3.horizontal")
+                    .frame(width: 18)
+                    .accessibilityLabel(current ? "正在播放" : "拖动调整顺序")
+            }
+            Artwork(url: track.coverURL, radius: 6, seed: track.id, thumbnail: true)
+                .frame(width: 34, height: 34)
+            Button { player.skip(to: index) } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title).lineLimit(1)
+                    Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(.plain).help(track.title + " · " + track.artist)
+            ActionMenu(title: "队列操作") {
+                Button("移到当前歌曲后") {
+                    player.moveQueue(fromOffsets: IndexSet(integer: index), toOffset: player.snapshot.index + 1)
+                }.disabled(current || index == player.snapshot.index + 1)
+                Button("移到队尾") {
+                    player.moveQueue(fromOffsets: IndexSet(integer: index), toOffset: player.snapshot.queue.count)
+                }.disabled(index + 1 >= player.snapshot.queue.count)
+                if !filtering {
+                    Divider()
+                    Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
+                    Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
+                }
+                Divider()
+                Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
+            }
+        }.padding(.vertical, 5)
+        .listRowBackground(current ? colors.selection : Color.clear)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: current)
+        .background { if index == 0 { OverlayScroller() } }
     }
 }
 

@@ -24,6 +24,9 @@ import AppKit
     public private(set) var waveform: [Float] = []
     public private(set) var lyrics = LyricDocument()
     public private(set) var sleepEnd: Date?
+    public private(set) var pauseAtTrackEnd = false
+    public var hasSleepTimer: Bool { pauseAtTrackEnd || sleepEnd != nil }
+    public var canPauseAtTrackEnd: Bool { currentTrack != nil && previewSnapshot == nil }
     public var preferences = PlayerPreferences() { didSet { applyPreferences() } }
     public var visualizerVisible = false { didSet { if oldValue != visualizerVisible { updateSpectrumDemand() } } }
     public var waveformVisible = false { didSet { if oldValue != waveformVisible { updateSpectrumDemand() } } }
@@ -155,6 +158,13 @@ import AppKit
                 if self.isPlaying { self.captureAudibleTail() }
                 self.finishHistory(completed: self.coveredMedia >= self.duration * 0.9)
                 if self.previewSnapshot != nil { self.endPreview(); return }
+                if self.pauseAtTrackEnd {
+                    self.pauseAtTrackEnd = false
+                    self.pause()
+                    self.resetListeningSession()
+                    self.seek(to: 0)
+                    return
+                }
                 if self.snapshot.repeatMode == .track {
                     self.resetListeningSession(); self.seek(to: 0); self.play()
                 } else { self.next(automatic: true) }
@@ -205,6 +215,7 @@ import AppKit
         guard !libraryWritesSuspended, !hasShutdown else { return }
         finishHistory(completed: false)
         previewSnapshot = nil; previewLyrics = nil
+        pauseAtTrackEnd = false
         snapshot.queue = tracks
         shuffleRemaining = []; shuffleCycleStarted = false
         load(index: index)
@@ -268,7 +279,7 @@ import AppKit
         guard snapshot.queue.indices.contains(index) else { return }
         if index == snapshot.index {
             finishHistory(completed: false); snapshot.queue.remove(at: index)
-            if snapshot.queue.isEmpty { stop(); snapshot.index = 0; queueDidChange(); saveCheckpoint() } else { load(index: min(index, snapshot.queue.count - 1)) }
+            if snapshot.queue.isEmpty { pauseAtTrackEnd = false; stop(); snapshot.index = 0; queueDidChange(); saveCheckpoint() } else { load(index: min(index, snapshot.queue.count - 1)) }
         } else { snapshot.queue.remove(at: index); if index < snapshot.index { snapshot.index -= 1 }; queueDidChange(); saveCheckpoint() }
     }
     public func moveQueue(from: Int, to: Int) {
@@ -333,7 +344,14 @@ import AppKit
         if wasPlaying { play() }
     }
     public func setLyrics(_ document: LyricDocument) { lyrics = document }
+    public func setPauseAtTrackEnd() {
+        guard canPauseAtTrackEnd else { return }
+        setSleepTimer(minutes: nil)
+        pauseAtTrackEnd = true
+        cancelPrefetch(reset: true)
+    }
     public func setSleepTimer(minutes: Double?) {
+        pauseAtTrackEnd = false
         sleepTimer?.invalidate(); sleepTimer = nil; sleepEnd = nil
         guard let minutes, minutes > 0 else { return }
         sleepEnd = Date().addingTimeInterval(minutes * 60)
@@ -372,6 +390,8 @@ import AppKit
     private func load(index: Int, position requestedPosition: Double? = nil, refresh: Bool = false, autoplay: Bool = true, recovering: Bool = false) {
         guard !libraryWritesSuspended, !hasShutdown, snapshot.queue.indices.contains(index) else { return }
         let track = snapshot.queue[index]
+        // Resume, stream recovery and temporary previews retain the original timer.
+        if requestedPosition == nil && previewSnapshot == nil { pauseAtTrackEnd = false }
         let prepared = prefetchedSource.flatMap { $0.requestedID == track.id && $0.expires > Date() && !refresh ? $0.source : nil }
         let pendingSource = !refresh && prefetchSourceID == track.id ? prefetchSourceTask : nil
         if pendingSource != nil { prefetchSourceTask = nil; prefetchSourceID = nil }
@@ -513,7 +533,7 @@ import AppKit
     }
     private func queueDidChange() { cancelPrefetch(reset: true) }
     private func schedulePrefetchIfNeeded() {
-        guard prefetchTask == nil, preferences.prefetchNextTrack != false, preferences.cacheLimit > 0,
+        guard !pauseAtTrackEnd, prefetchTask == nil, preferences.prefetchNextTrack != false, preferences.cacheLimit > 0,
               previewSnapshot == nil, isPlaying, wantsPlayback, !waitingForBuffer,
               let stablePlaybackClock, ProcessInfo.processInfo.systemUptime - stablePlaybackClock >= 2,
               snapshot.repeatMode != .track, snapshot.queue.count > 1, bufferedAhead >= 2 * snapshot.rate,
@@ -555,6 +575,7 @@ import AppKit
         }
         pause(); isLoading = false; errorMessage = error.localizedDescription; onError?(error)
         if let apiError = error as? APIError, apiError.shouldSkipTrack {
+            if pauseAtTrackEnd { pauseAtTrackEnd = false; return }
             consecutiveFailures += 1
             if consecutiveFailures < 3 { next() }
         }

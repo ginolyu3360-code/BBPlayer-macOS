@@ -5,6 +5,21 @@ import BBPlayerCore
 @testable import BBPlayerMac
 
 final class LibraryViewTests: XCTestCase {
+    func testFilteredQueuePreservesDuplicateIdentityAndOriginalIndices() {
+        let song = Track(bvid: "BV123", title: "夜曲", artist: "Jay")
+        var live = song
+        live.title += " Live"
+        let tracks = [song, Track(bvid: "BV456", title: "Other"), live]
+        let full = QueueRow.rows(tracks, matching: "  ")
+        XCTAssertEqual(full.count, 3)
+        let filtered = QueueRow.rows(tracks, matching: " jay  夜曲 live ")
+        XCTAssertEqual(filtered.map(\.index), [2])
+        XCTAssertEqual(filtered.first?.id, full[2].id)
+        XCTAssertNotEqual(full[0].id, full[2].id)
+        XCTAssertEqual(QueueRow.rows(tracks, matching: "bv123").map(\.index), [0, 2])
+        XCTAssertTrue(QueueRow.rows(tracks, matching: "missing").isEmpty)
+    }
+
     func testPaginationRequiresAVisibleTailRow() {
         let rows = (0..<100).map { Track(bvid: "row-\($0)", title: "Title") }
         var frames = [rows[0].id: CGRect(x: 0, y: 0, width: 400, height: 50),

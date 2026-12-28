@@ -235,19 +235,23 @@ struct PlayerView: View {
             }
             .help("播放速度")
             Menu {
+                Button("播完本首暂停") { model.player.setPauseAtTrackEnd() }
+                    .disabled(!model.player.canPauseAtTrackEnd || model.player.pauseAtTrackEnd)
                 Button("取消定时") { model.player.setSleepTimer(minutes: nil) }
+                    .disabled(!model.player.hasSleepTimer)
+                Divider()
                 ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
                     Button("\(minutes) 分钟后停止") { model.player.setSleepTimer(minutes: Double(minutes)) }
                 }
             } label: {
                 if iconOnly {
-                    Image(systemName: model.player.sleepEnd == nil ? "moon.zzz" : "moon.zzz.fill")
+                    Image(systemName: !model.player.hasSleepTimer ? "moon.zzz" : "moon.zzz.fill")
                 } else {
-                    Label(model.player.sleepEnd == nil ? "定时" : "已定时", systemImage: "moon.zzz")
+                    Label(model.player.pauseAtTrackEnd ? "本首结束" : (model.player.hasSleepTimer ? "已定时" : "定时"), systemImage: "moon.zzz")
                 }
             }
-            .accessibilityLabel(model.player.sleepEnd == nil ? "睡眠定时" : "已开启睡眠定时")
-            .help(model.player.sleepEnd == nil ? "睡眠定时" : "已开启睡眠定时")
+            .accessibilityLabel(model.player.sleepDescription)
+            .help(model.player.sleepDescription)
             if !model.player.chapters.isEmpty {
                 Menu {
                     ForEach(Array(model.player.chapters.enumerated()), id: \.offset) { _, chapter in
@@ -268,11 +272,16 @@ struct PlayerView: View {
         .padding(.horizontal, 9).padding(.vertical, 4)
         .background(colors.surface, in: Capsule())
         .onHover { playbackControlsHovered = $0 }
-        .opacity(quiet && !model.player.lyrics.lines.isEmpty && !playbackControlsHovered && model.player.sleepEnd == nil ? 0.68 : 1)
+        .opacity(quiet && !model.player.lyrics.lines.isEmpty && !playbackControlsHovered && !model.player.hasSleepTimer ? 0.68 : 1)
     }
 }
 
 private extension NativePlaybackEngine {
+    var sleepDescription: String {
+        if pauseAtTrackEnd { return "播完本首暂停" }
+        return hasSleepTimer ? "已开启睡眠定时" : "睡眠定时"
+    }
+
     var awaitingInitialPlayback: Bool { isLoading && streamInfo == nil && position < 0.25 }
 }
 

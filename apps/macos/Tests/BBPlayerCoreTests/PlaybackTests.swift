@@ -165,6 +165,46 @@ final class PlaybackTests: XCTestCase {
         XCTAssertGreaterThan(engine.position, 0.1)
         engine.shutdown()
     }
+    @MainActor func testPauseAtTrackEndOverridesRepeatOnceAndCancelsOnSkip() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("repeat.caf"), format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!; buffer.frameLength = buffer.frameCapacity
+        buffer.floatChannelData![0].initialize(repeating: 0, count: Int(buffer.frameLength))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings); try file.write(from: buffer)
+        let provider = LocalProvider(url: url)
+        let db = try LibraryDatabase(url: root.appendingPathComponent("db")), cache = try AudioCache(root: root.appendingPathComponent("cache"))
+        let engine = NativePlaybackEngine(provider: provider, database: db, cache: cache, restore: false)
+        engine.preferences.volume = 0; engine.setRepeat(.track)
+        defer { engine.shutdown() }
+        let tracks = [Track(bvid: "first", title: "First", duration: 1),
+                      Track(bvid: "second", title: "Second", duration: 1)]
+        engine.setQueue(tracks)
+        engine.setSleepTimer(minutes: 15)
+        engine.setPauseAtTrackEnd()
+        XCTAssertNil(engine.sleepEnd)
+        XCTAssertTrue(engine.pauseAtTrackEnd)
+        engine.pause()
+        engine.play()
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(100))
+            if !engine.hasSleepTimer { break }
+        }
+        XCTAssertFalse(engine.hasSleepTimer)
+        XCTAssertFalse(engine.isPlaybackRequested)
+        XCTAssertEqual(engine.snapshot.index, 0)
+        XCTAssertEqual(engine.snapshot.queue, tracks)
+        XCTAssertEqual(engine.snapshot.repeatMode, .track)
+        XCTAssertEqual(engine.position, 0, accuracy: 0.05)
+        engine.setPauseAtTrackEnd()
+        engine.setSleepTimer(minutes: 15)
+        XCTAssertFalse(engine.pauseAtTrackEnd)
+        XCTAssertNotNil(engine.sleepEnd)
+        engine.setPauseAtTrackEnd()
+        engine.skip(to: 1)
+        XCTAssertFalse(engine.hasSleepTimer)
+    }
     @MainActor func testRepeatReusesLoadedAudioAndCanRestartAfterEnd() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
