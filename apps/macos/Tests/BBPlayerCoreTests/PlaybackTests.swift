@@ -204,12 +204,18 @@ final class PlaybackTests: XCTestCase {
         let provider = LocalProvider(url: url)
         let engine = NativePlaybackEngine(provider: provider, database: db, cache: cache, restore: false)
         engine.preferences.volume = 0; engine.visualizerVisible = true
+        engine.preferences.waveformProgress = true
+        engine.waveformVisible = true
         engine.setQueue([Track(bvid: "original", title: "Original", duration: 30)])
         var peak: Float = 0
         for _ in 0..<35 { try await Task.sleep(for: .milliseconds(100)); peak = max(peak, engine.spectrum.max() ?? 0); if peak > 0.1 { break } }
         XCTAssertGreaterThan(engine.capturedFrames, 0)
         XCTAssertGreaterThan(peak, 0.1)
+        XCTAssertEqual(engine.waveform.count, 32)
+        XCTAssertGreaterThan(engine.waveform.max() ?? 0, 0.1)
         engine.visualizerVisible = false
+        engine.waveformVisible = false
+        XCTAssertTrue(engine.waveform.isEmpty)
         let before = engine.position
         for _ in 0..<30 { try await Task.sleep(for: .milliseconds(100)); if engine.position > before + 0.2 { break } }
         XCTAssertTrue(engine.isPlaying)

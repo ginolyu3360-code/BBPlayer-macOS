@@ -87,6 +87,10 @@ struct SettingsView: View {
             Section("视觉") {
                 Picker("外观", selection: $model.player.preferences.appearance) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark") }
                 Toggle("实时音频频谱", isOn: $model.player.preferences.spectrum)
+                Toggle("在进度条显示实时波形", isOn: Binding(
+                    get: { model.player.preferences.waveformProgress == true },
+                    set: { model.player.preferences.waveformProgress = $0 }
+                ))
                 Toggle("流光背景", isOn: $model.player.preferences.fluidBackground)
                 Text("主窗口不可见时停止绘制，已打开的桌面歌词独立更新。").font(.caption).foregroundStyle(.secondary)
             }

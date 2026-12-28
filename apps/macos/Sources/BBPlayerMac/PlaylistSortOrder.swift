@@ -65,3 +65,58 @@ enum SearchDuration: String, CaseIterable {
         }
     }
 }
+
+enum PlaylistAddedFilter: String, CaseIterable {
+    case any, lastWeek, lastMonth, unknown
+
+    var label: String {
+        switch self {
+        case .any: "不限日期"
+        case .lastWeek: "最近 7 天"
+        case .lastMonth: "最近 30 天"
+        case .unknown: "日期未知"
+        }
+    }
+
+    var dateFilter: PlaylistTrackFilter.Added {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        switch self {
+        case .any: return .any
+        case .lastWeek, .lastMonth:
+            let offset = self == .lastWeek ? -6 : -29
+            return .since(calendar.date(byAdding: .day, value: offset, to: today) ?? today)
+        case .unknown: return .unknown
+        }
+    }
+}
+
+extension PlaylistTrackFilter.Duration {
+    var label: String {
+        switch self {
+        case .any: "不限时长"
+        case .short: "不到 3 分钟"
+        case .medium: "3 至 6 分钟"
+        case .long: "6 分钟及以上"
+        }
+    }
+}
+
+struct PlaylistFolder: Codable, Identifiable, Equatable {
+    let id: String
+    var name: String
+}
+
+struct PlaylistOrganization: Codable {
+    var folders: [PlaylistFolder] = []
+    var pinned: Set<String> = []
+    var folderAssignments: [String: String] = [:]
+    var coverFiles: [String: UUID] = [:]
+}
+
+struct PlaylistTrackDrag {
+    let id = UUID()
+    let track: Track
+    let additional: [Track]
+    let playlistID: String?
+}

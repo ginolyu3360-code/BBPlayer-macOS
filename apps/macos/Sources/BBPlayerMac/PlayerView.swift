@@ -4,6 +4,7 @@ import SwiftUI
 
 struct PlayerView: View {
     @Bindable var model: AppModel
+    var immersive = false
     @State private var showPlaybackStatus = false
     @Environment(\.isFocused) private var focused
     @State private var idle = false
@@ -24,7 +25,7 @@ struct PlayerView: View {
         Button {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { disc.toggle() }
         } label: {
-            RecordArtwork(url: model.player.currentTrack?.coverURL, disc: disc,
+            RecordArtwork(url: model.player.currentTrack?.coverURL, seed: model.player.currentTrack?.id, disc: disc,
                           spinning: disc && model.mainWindowVisible && model.player.isPlaying && !reduceMotion)
         }
         .buttonStyle(.plain)
@@ -38,15 +39,16 @@ struct PlayerView: View {
         GeometryReader { geo in
             ZStack {
                 PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
-                                 animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying)
+                                 animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying,
+                                 immersive: immersive)
                 let compact = geo.size.width < 660 || geo.size.height < 340
-                let layout = compact ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 30))
+                let layout = compact ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: immersive ? 44 : 30))
                 layout {
                     VStack(spacing: compact ? 4 : 10) {
                         if compact {
                             compactTrackHeader
                         } else {
-                            let side = min(260, max(90, min(geo.size.width * 0.35, geo.size.height - 200)))
+                            let side = min(immersive ? 370 : 310, max(90, min(geo.size.width * 0.36, geo.size.height - 185)))
                             cover.frame(width: side, height: side)
                                 .shadow(color: .black.opacity(0.12), radius: 20, y: 10)
                             trackDescription(compact: false)
@@ -59,7 +61,7 @@ struct PlayerView: View {
                             Text(message).font(.caption).foregroundStyle(.red).lineLimit(compact ? 2 : 3)
                                 .help(message)
                         }
-                    }.frame(width: compact ? nil : min(350, geo.size.width * 0.46))
+                    }.frame(width: compact ? nil : min(immersive ? 420 : 370, geo.size.width * 0.44))
                     LyricsPanel(model: model, spacious: !compact, subdued: quiet)
                         .frame(maxWidth: .infinity)
                 }.padding(.horizontal, 18).padding(.vertical, 12)
@@ -93,8 +95,11 @@ struct PlayerView: View {
     }
 
     private func trackDescription(compact: Bool) -> some View {
-        VStack(alignment: compact ? .leading : .center, spacing: compact ? 2 : 5) {
-            Text(trackTitle).font(compact ? .headline : .title3.bold()).lineLimit(2).help(trackTitle)
+        VStack(alignment: compact ? .leading : .center, spacing: compact ? 2 : 6) {
+            Text(trackTitle)
+                .font(compact ? .headline : .title2.weight(.semibold))
+                .lineLimit(compact ? 2 : 3).help(trackTitle)
+                .contentTransition(.opacity)
             Text(artist).foregroundStyle(.secondary).lineLimit(1).help(artist)
             if let info = model.player.streamInfo {
                 Text(info.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -102,11 +107,13 @@ struct PlayerView: View {
             }
         }
         .multilineTextAlignment(compact ? .leading : .center)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: trackTitle)
     }
 
     private var playbackControls: some View {
         HStack(spacing: 6) {
             if model.player.currentTrack != nil {
+                PlaybackLikeButton(model: model, compact: true)
                 Button {
                     showPlaybackStatus = true
                 } label: {
@@ -151,8 +158,17 @@ struct PlayerView: View {
     }
 
     private var spectrum: some View {
+        PlaybackSpectrum(player: model.player)
+    }
+}
+
+private struct PlaybackSpectrum: View {
+    let player: NativePlaybackEngine
+    @Environment(\.playbackColors) private var colors
+
+    var body: some View {
+        let bars = player.spectrum
         Canvas { context, size in
-            let bars = model.player.spectrum
             guard !bars.isEmpty else { return }
             let width = size.width / CGFloat(bars.count)
             for index in bars.indices {
@@ -169,6 +185,7 @@ struct PlayerView: View {
 
 private struct RecordArtwork: View {
     let url: URL?
+    let seed: String?
     let disc: Bool
     let spinning: Bool
     @State private var elapsed: TimeInterval = 0
@@ -189,7 +206,7 @@ private struct RecordArtwork: View {
                     TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !spinning)) { _ in
                         let now = ProcessInfo.processInfo.systemUptime
                         let seconds = elapsed + (started.map { max(0, now - $0) } ?? 0)
-                        Artwork(url: url, radius: 0)
+                        Artwork(url: url, radius: 0, seed: seed, thumbnail: side < 90)
                             .clipShape(Circle())
                             .rotationEffect(.degrees(360 * seconds / 30))
                             .padding(side * 0.09)
@@ -197,7 +214,7 @@ private struct RecordArtwork: View {
                     Circle().fill(.black).frame(width: side * 0.05, height: side * 0.05)
                         .overlay(Circle().strokeBorder(.white.opacity(0.5)))
                 } else {
-                    Artwork(url: url, radius: min(22, side * 0.16))
+                    Artwork(url: url, radius: min(22, side * 0.16), seed: seed, thumbnail: side < 90)
                 }
                 if hovered {
                     Image(systemName: disc ? "photo" : "opticaldisc")
@@ -290,19 +307,23 @@ struct LyricScrollView: View {
     @Bindable var model: AppModel
     var spacious = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var following = true
     private var presentation: LyricPresentation { (model.player.preferences.lyricPresentation ?? LyricPresentation()).normalized }
     private var position: Double { model.player.position + model.player.preferences.lyricOffset }
     private var index: Int? { model.player.lyrics.index(at: position) }
 
     var body: some View {
-        let lines = model.player.lyrics.lines
-        let activeIndex = index
+        let player = model.player
+        let awaitingTrack = player.isLoading && player.streamInfo == nil && player.position < 0.25
+        let lines = awaitingTrack ? [] : player.lyrics.lines
+        let interlude = !lines.isEmpty && player.lyrics.isInInterlude(at: position)
+        let activeIndex = awaitingTrack ? nil : index
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if !lines.isEmpty {
                     HStack {
-                        if following && model.player.lyrics.isInInterlude(at: position) {
+                        if following && interlude {
                             Label("间奏", systemImage: "music.note").foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -313,36 +334,36 @@ struct LyricScrollView: View {
                     }.font(.caption).padding(.horizontal, 12)
                 }
                 GeometryReader { geometry in
-                    observeUserScroll(MusicScrollView {
-                        if lines.isEmpty {
-                            ContentUnavailableView("暂无歌词", systemImage: "text.quote",
-                                                   description: Text(model.lyricMessage ?? "选择歌曲后可手动匹配歌词。"))
-                                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-                        } else {
-                            LazyVStack(alignment: .leading, spacing: spacious ? presentation.spacing : min(10, presentation.spacing)) {
+                    if lines.isEmpty {
+                        emptyLyrics(awaitingTrack: awaitingTrack)
+                    } else {
+                        observeUserScroll(MusicScrollView {
+                            LazyVStack(alignment: presentation.horizontalAlignment,
+                                       spacing: spacious ? presentation.spacing : presentation.spacing * 0.66) {
                                 ForEach(lines.indices, id: \.self) { i in
                                     let line = lines[i]
-                                    let active = i == activeIndex
+                                    let active = i == activeIndex && !interlude
+                                    let distance = activeIndex.map { abs(i - $0) + (interlude ? 1 : 0) } ?? i + 1
                                     Button {
                                         seek(line)
                                         following = true
                                         scroll(proxy, to: i, animated: true)
-                                    } label: { lyric(line, active: active) }
+                                    } label: { lyric(line, active: active, distance: distance) }
                                     .buttonStyle(.plain)
                                     .accessibilityAddTraits(active ? .isSelected : [])
                                     .id(i)
                                 }
                             }
                             .padding(.vertical, max(12, (geometry.size.height - fontSize * 2) / 2))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, spacious ? 14 : 12)
                             .background {
                                 if #unavailable(macOS 15) {
                                     LyricScrollObserver { following = false }
                                 }
                             }
-                        }
-                    })
-                    .mask { lyricMask }
+                        })
+                        .mask { lyricMask }
+                    }
                 }
             }
             .onChange(of: activeIndex, initial: true) { _, value in
@@ -374,38 +395,60 @@ struct LyricScrollView: View {
         }
     }
 
-    private var fontSize: Double { spacious ? presentation.fontSize : min(18, presentation.fontSize) }
+    private var fontSize: Double { spacious ? presentation.fontSize : max(14, presentation.fontSize * 0.75) }
 
-    private func lyric(_ line: LyricLine, active: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            WordLine(line: line, position: position + model.player.lyrics.offset, active: active, accent: presentation.accent)
-                .font(.system(size: fontSize * (active ? 1 : 0.85), weight: active ? .bold : .medium))
+    private func emptyLyrics(awaitingTrack: Bool) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: awaitingTrack ? "waveform" : "music.note")
+                .font(.title2.weight(.medium))
+            Text(awaitingTrack ? "正在准备播放" : "暂无歌词").font(.headline)
+            if !awaitingTrack {
+                Text(model.lyricMessage ?? (model.player.currentTrack == nil ? "选择歌曲开始播放" : "可通过「匹配歌词」添加"))
+                    .font(.caption)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func lyric(_ line: LyricLine, active: Bool, distance: Int) -> some View {
+        VStack(alignment: presentation.horizontalAlignment, spacing: 5) {
+            WordLine(line: line, active: active, accent: presentation.accent,
+                     moving: model.mainWindowVisible && model.player.isPlaying && !reduceMotion) {
+                model.player.renderPosition + model.player.lyrics.offset + model.player.preferences.lyricOffset
+            }
+            .font(.system(size: fontSize, weight: .semibold, design: presentation.fontDesign))
             if model.player.preferences.showRomanization, let roman = line.romanization {
-                Text(roman).font(.system(size: fontSize * presentation.translationRatio))
+                Text(roman).font(.system(size: fontSize * presentation.translationRatio, design: presentation.fontDesign))
                     .foregroundStyle(.secondary)
             }
             if model.player.preferences.showTranslation, let translation = line.translation {
-                Text(translation).font(.system(size: fontSize * presentation.translationRatio))
+                Text(translation).font(.system(size: fontSize * presentation.translationRatio, design: presentation.fontDesign))
                     .foregroundStyle(.secondary)
             }
         }
-        .multilineTextAlignment(.leading)
+        .multilineTextAlignment(presentation.textAlignment)
         .allowsTightening(false)
         .lineSpacing(max(2, fontSize * 0.14))
         .lineLimit(nil)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: presentation.frameAlignment)
         .padding(.vertical, 3)
+        .opacity(following ? LyricPresentation.rowOpacity(distance: distance, increasedContrast: contrast == .increased) : 1)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: distance)
         .contentShape(Rectangle())
     }
 
     @ViewBuilder private var lyricMask: some View {
-        if presentation.edgeMask {
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 16)
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
-            }
+        if presentation.edgeMask, following, contrast == .standard {
+            LinearGradient(stops: [.init(color: .clear, location: 0),
+                                   .init(color: .black.opacity(0.80), location: 0.06),
+                                   .init(color: .black, location: 0.17),
+                                   .init(color: .black, location: 0.83),
+                                   .init(color: .black.opacity(0.80), location: 0.94),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
         } else {
             Color.black
         }
@@ -444,28 +487,30 @@ private struct LyricScrollObserver: NSViewRepresentable {
 struct WordLine: View {
     @Environment(\.playbackColors) private var colors
     let line: LyricLine
-    let position: Double
     let active: Bool
     var accent = true
+    var moving = false
+    let position: () -> Double
     @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         if line.words.isEmpty || !active {
-            Text(line.text).foregroundStyle(Color.primary.opacity(active || contrast == .increased ? 1 : 0.50))
-        }
-        else {
-            line.words.reduce(Text("")) { result, word in
-                let fraction = max(0, min(1, (position - word.start) / max(0.01, word.end - word.start)))
-                return result + Text(word.text).foregroundColor(wordColor(fraction))
+            Text(line.text)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !moving)) { _ in
+                let time = position()
+                line.words.reduce(Text("")) { result, word in
+                    result + Text(word.text).foregroundColor(wordColor(word.highlightFraction(at: time)))
+                }
+                .accessibilityLabel(line.text)
             }
         }
     }
     private func wordColor(_ fraction: Double) -> Color {
-        if fraction >= 1 { return .primary }
-        let pending = Color.primary.opacity(contrast == .increased ? 0.88 : 0.64)
+        let highlight = accent && contrast == .standard ? colors.accent : Color.primary
+        if fraction >= 1 { return highlight }
+        let pending = Color.primary.opacity(contrast == .increased ? 0.8 : 0.52)
         if fraction <= 0 { return pending }
-        let highlight = accent ? colors.accent : Color.primary
-        if #available(macOS 15, *) { return pending.mix(with: highlight, by: fraction) }
-        return highlight.opacity(0.55 + 0.45 * fraction)
+        return highlight.opacity(0.52 + 0.48 * fraction)
     }
 }
 
@@ -476,11 +521,37 @@ enum PlaybackPanel: Hashable {
     var symbol: String { self == .queue ? "list.bullet" : "quote.bubble" }
 }
 
+private struct PlaybackLikeButton: View {
+    let model: AppModel
+    var compact = false
+    @Environment(\.playbackColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let liked = model.currentTrackIsLiked
+        let label = liked ? "取消喜欢" : "喜欢这首歌"
+        Button { model.toggleCurrentTrackLike() } label: {
+            ToolIcon(symbol: liked ? "heart.fill" : "heart")
+                .foregroundStyle(liked ? colors.accent : .secondary)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .controlSize(compact ? .small : .regular)
+        .disabled(model.player.currentTrack?.source != "bilibili")
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(liked ? .isSelected : [])
+        .help(label)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: liked)
+    }
+}
+
 struct PlaybackBar: View {
     @Bindable var model: AppModel
     let panel: PlaybackPanel?
     @Environment(\.playbackColors) private var colors
     @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveringArtwork = false
     let centerWidth: CGFloat
     let panelFocus: FocusState<PlaybackPanel?>.Binding
     let toggle: (PlaybackPanel) -> Void
@@ -488,24 +559,45 @@ struct PlaybackBar: View {
     var body: some View {
         let player = model.player
         let volume = PlaybackAdjustment.volume(player.preferences.volume, delta: 0, precise: false)
-        HStack(spacing: 12) {
-            Button { model.showPlayer.toggle() } label: {
-                HStack(spacing: 10) {
-                    Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 42, height: 42)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(player.currentTrack?.title ?? "还没有播放歌曲").font(.headline).lineLimit(1)
-                        Text(player.currentTrack?.artist ?? "双击歌曲开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Button { model.showPlayer.toggle() } label: {
+                    HStack(spacing: 9) {
+                        Artwork(url: player.currentTrack?.coverURL, radius: 8, seed: player.currentTrack?.id, thumbnail: true)
+                            .frame(width: 44, height: 44)
+                            .overlay {
+                                if hoveringArtwork {
+                                    Image(systemName: model.showPlayer ? "chevron.down" : "chevron.up")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .background(.black.opacity(0.57), in: RoundedRectangle(cornerRadius: 8))
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(player.currentTrack?.title ?? "还没有播放歌曲").font(.headline).lineLimit(1)
+                            Text(player.currentTrack?.artist ?? "双击歌曲开始播放").font(.caption)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: player.currentTrack?.id)
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                }.contentShape(Rectangle())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveringArtwork = $0 }
+                .help(player.currentTrack.map { "\($0.title) · \($0.artist)" } ?? "正在播放")
+                .accessibilityLabel("正在播放：\(player.currentTrack?.title ?? "无歌曲")")
+                if player.currentTrack?.source == "bilibili" {
+                    PlaybackLikeButton(model: model)
+                }
             }
-            .buttonStyle(.plain)
-            .frame(minWidth: 174, maxWidth: .infinity, alignment: .leading)
-            .help(player.currentTrack.map { "\($0.title) · \($0.artist)" } ?? "正在播放")
-            .accessibilityLabel("正在播放：\(player.currentTrack?.title ?? "无歌曲")")
+            .frame(minWidth: 164, maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 4) {
-                HStack(spacing: 8) {
+                HStack(spacing: 9) {
                     CircleControl(symbol: "shuffle", label: "随机播放", active: player.snapshot.shuffled) {
                         player.toggleShuffle()
                         model.notice = player.snapshot.shuffled ? "随机播放已开启" : "随机播放已关闭"
@@ -522,10 +614,10 @@ struct PlaybackBar: View {
                         model.notice = repeatLabel
                     }
                 }.disabled(player.currentTrack == nil)
-                PlaybackTimeline(model: model, previewBelow: true)
+                PlaybackTimeline(model: model, previewBelow: true, showsWaveform: true)
             }.frame(width: centerWidth)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: volume == 0 ? "speaker.slash" : "speaker.wave.2")
                     .frame(width: 22)
                     .foregroundStyle(.secondary).accessibilityHidden(true)
@@ -533,9 +625,9 @@ struct PlaybackBar: View {
                     .frame(width: 68, height: 24)
                     .help("滚轮调节播放器音量 · \(Int((volume * 100).rounded()))%")
                 panelButton(.lyrics).disabled(model.showPlayer)
-                panelButton(.queue)
+                panelButton(.queue).keyboardShortcut("l", modifiers: [.command, .shift])
             }.fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 174, maxWidth: .infinity, alignment: .trailing)
+                .frame(minWidth: 164, maxWidth: .infinity, alignment: .trailing)
         }
         .frame(maxWidth: .infinity).padding(.horizontal, 14).padding(.vertical, 8)
         .background {
@@ -639,6 +731,7 @@ struct PlaybackScrub {
 struct PlaybackTimeline: View {
     @Bindable var model: AppModel
     var previewBelow = false
+    var showsWaveform = false
     @State private var scrub: PlaybackScrub?
     @State private var hoverX: CGFloat?
 
@@ -683,6 +776,15 @@ struct PlaybackTimeline: View {
             }
             .onDisappear { hoverX = nil; scrub = nil }
             .overlay {
+                if showsWaveform && player.preferences.waveformProgress == true && player.waveformVisible && duration > 0 {
+                    LiveWaveformTrack(player: player, progress: shownPosition / duration)
+                        .frame(height: 20)
+                        .padding(.horizontal, 6)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay {
                 GeometryReader { geo in
                     if let hoverX,
                        let seconds = PlaybackAdjustment.previewTime(at: hoverX, width: geo.size.width,
@@ -706,43 +808,126 @@ struct PlaybackTimeline: View {
     }
 }
 
+private struct LiveWaveformTrack: View {
+    let player: NativePlaybackEngine
+    let progress: Double
+    @Environment(\.playbackColors) private var colors
+
+    var body: some View {
+        let peaks = player.waveform
+        Canvas { context, size in
+            guard !peaks.isEmpty else { return }
+            let spacing = size.width / CGFloat(peaks.count)
+            let width = max(1, min(2.3, spacing * 0.5))
+            var played = Path()
+            var pending = Path()
+            for (index, sample) in peaks.enumerated() {
+                let x = (CGFloat(index) + 0.5) * spacing
+                let height = CGFloat(sample.squareRoot()) * size.height
+                guard height >= 1 else { continue }
+                let bar = CGRect(x: x - width / 2, y: (size.height - height) / 2, width: width, height: height)
+                if Double(x / size.width) <= progress {
+                    played.addRoundedRect(in: bar, cornerSize: CGSize(width: width / 2, height: width / 2))
+                } else {
+                    pending.addRoundedRect(in: bar, cornerSize: CGSize(width: width / 2, height: width / 2))
+                }
+            }
+            context.fill(played, with: .color(colors.accent))
+            context.fill(pending, with: .color(.primary.opacity(0.3)))
+        }
+    }
+}
+
 private struct PlaybackBackdrop: View {
     @Environment(\.playbackColors) private var colors
     let url: URL?
     let animated: Bool
-    @State private var image: NSImage?
+    let immersive: Bool
+    @State private var wash: ArtworkWash?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         GeometryReader { geometry in
+            let radius = max(geometry.size.width, geometry.size.height) * 0.74
             ZStack {
                 colors.backdrop
-                if let image, !reduceTransparency {
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .blur(radius: 45)
-                        .saturation(1.2)
-                        .opacity(scheme == .dark ? 0.32 : 0.24)
-                }
-                LinearGradient(colors: [colors.accent.opacity(0.10), .clear, colors.backdrop.opacity(0.62)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                if animated && !reduceMotion && !reduceTransparency {
-                    TimelineView(.animation(minimumInterval: 1 / 12)) { frame in
-                        let position = 0.5 + 0.23 * sin(frame.date.timeIntervalSinceReferenceDate / 6)
-                        RadialGradient(colors: [colors.accent.opacity(0.14), .clear], center: UnitPoint(x: position, y: 0.5),
-                                       startRadius: 8, endRadius: 380)
+                if !reduceTransparency {
+                    let points = [UnitPoint(x: 0.17, y: 0.08), UnitPoint(x: 0.73, y: 0.16),
+                                  UnitPoint(x: 0.15, y: 0.95), UnitPoint(x: 0.79, y: 0.84)]
+                    let strength = scheme == .dark ? (immersive ? 0.48 : 0.38) : (immersive ? 0.33 : 0.26)
+                    ZStack {
+                        ForEach(points.indices, id: \.self) { index in
+                            let color = wash?.colors[index] ?? colors.accent
+                            RadialGradient(colors: [color.opacity(wash == nil ? strength / 3 : strength), color.opacity(0)],
+                                           center: points[index], startRadius: 0, endRadius: radius)
+                        }
                     }
+                    .id(wash?.url)
+                    .transition(.opacity)
+                    if animated && !reduceMotion {
+                        TimelineView(.animation(minimumInterval: 0.125)) { frame in
+                            let phase = frame.date.timeIntervalSinceReferenceDate * 0.24
+                            let center = UnitPoint(x: 0.45 + 0.29 * sin(phase), y: 0.47 + 0.24 * cos(phase * 0.83))
+                            let color = wash?.colors[0] ?? colors.accent
+                            RadialGradient(colors: [color.opacity(strength * 0.65), color.opacity(0)],
+                                           center: center, startRadius: 0, endRadius: radius * 0.86)
+                        }
+                    }
+                    LinearGradient(colors: [.clear, colors.backdrop.opacity(scheme == .dark ? 0.45 : 0.39)],
+                                   startPoint: .leading, endPoint: .trailing)
                 }
             }.clipped()
         }
         .accessibilityHidden(true).allowsHitTesting(false)
-        .task(id: url) {
-            image = nil
-            guard let url else { return }
-            let loaded = try? await ArtworkLoader.shared.image(url)
-            if !Task.isCancelled { image = loaded }
+        .task(id: reduceTransparency ? nil : url) {
+            guard !reduceTransparency, let url else { wash = nil; return }
+            let loaded = try? await ArtworkLoader.shared.image(url, thumbnail: true)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) {
+                wash = loaded.flatMap { ArtworkWash(url: url, artwork: $0) }
+            }
+        }
+    }
+}
+
+private struct ArtworkWash {
+    let url: URL
+    let colors: [Color]
+
+    init?(url: URL, artwork: NSImage) {
+        let side = 12
+        guard let image = artwork.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        self.url = url
+        colors = (0..<4).map { quadrant in
+            var red = 0.0, green = 0.0, blue = 0.0, weight = 0.0
+            let xStart = (quadrant % 2) * side / 2, yStart = (quadrant / 2) * side / 2
+            for y in yStart..<(yStart + side / 2) {
+                for x in xStart..<(xStart + side / 2) {
+                    let offset = (y * side + x) * 4
+                    guard pixels[offset + 3] > 180 else { continue }
+                    let r = Double(pixels[offset]) / 255
+                    let g = Double(pixels[offset + 1]) / 255
+                    let b = Double(pixels[offset + 2]) / 255
+                    let chroma = max(r, g, b) - min(r, g, b)
+                    let contribution = 0.24 + chroma * 1.7
+                    red += r * contribution
+                    green += g * contribution
+                    blue += b * contribution
+                    weight += contribution
+                }
+            }
+            guard weight > 0 else { return Color(white: 0.5) }
+            let color = NSColor(srgbRed: red / weight, green: green / weight, blue: blue / weight, alpha: 1)
+            return Color(hue: color.hueComponent, saturation: min(0.80, color.saturationComponent * 1.22),
+                         brightness: min(0.82, max(0.40, color.brightnessComponent * 1.07)))
         }
     }
 }

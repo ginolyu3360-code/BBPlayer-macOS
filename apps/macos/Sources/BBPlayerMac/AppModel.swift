@@ -1,6 +1,8 @@
 import AppKit
 import BBPlayerCore
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import Observation
 import SwiftUI
 
@@ -68,6 +70,22 @@ struct BilibiliCredentialAccess {
         }
     }
     var playlistQuery = ""
+    private(set) var playlistArtist = ""
+    private(set) var playlistDuration: PlaylistTrackFilter.Duration = .any
+    private(set) var playlistAdded: PlaylistAddedFilter = .any
+    private(set) var playlistOrganization = PlaylistOrganization()
+    @ObservationIgnored private var playlistTrackDrag: PlaylistTrackDrag?
+    @ObservationIgnored private var playlistReorderTask: Task<Void, Never>?
+    @ObservationIgnored private let playlistCoverDirectory: URL
+    @ObservationIgnored private let playlistCoverImages = NSCache<NSUUID, NSImage>()
+    var playlistFilter: PlaylistTrackFilter {
+        PlaylistTrackFilter(query: playlistQuery, artist: playlistArtist, duration: playlistDuration,
+                            added: showingDownloads ? .any : playlistAdded.dateFilter)
+    }
+    var hasPlaylistFilters: Bool { !playlistFilter.isEmpty }
+    var canReorderPlaylist: Bool {
+        openedPlaylist?.kind == "local" && playlistSort == .manual && !hasPlaylistFilters && !isRestoringLibrary
+    }
     private(set) var playlistSort: PlaylistSortOrder = .manual
     var historyDate: Date?
     var historyEvents: [ListeningEvent] = []
@@ -121,10 +139,12 @@ struct BilibiliCredentialAccess {
             return searchOrder.ordered(filtered)
         }
         guard showingDownloads else { return tracks }
-        let term = playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filter = playlistFilter
         let offline = downloads.completedTracks
-        return playlistSort.ordered(term.isEmpty ? offline : offline.filter {
-            ($0.title + " " + $0.artist).localizedCaseInsensitiveContains(term)
+        return playlistSort.ordered(filter.isEmpty ? offline : offline.filter {
+            (filter.query.isEmpty || ($0.title + " " + $0.artist).localizedCaseInsensitiveContains(filter.query))
+                && (filter.artist.isEmpty || $0.artist.localizedCaseInsensitiveContains(filter.artist))
+                && filter.duration.includes($0.duration)
         })
     }
     var deletedPlaylist: Playlist?
@@ -147,6 +167,7 @@ struct BilibiliCredentialAccess {
     var importRunning = false
     var lyricCandidates: [LyricCandidate] = []
     var lyricSource = "netease"
+    var currentTrackIsLiked = false
     var mainWindowVisible = true
     var floatingController: FloatingLyricsController?
     var reopenWindow: (() -> Void)?
@@ -165,6 +186,7 @@ struct BilibiliCredentialAccess {
         self.accountDefaults = accountDefaults
         self.playlistSortDefaults = playlistSortDefaults
         let root = try dataRoot ?? QAOptions.dataRoot ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("com.bbplayer.macos", isDirectory: true)
+        playlistCoverDirectory = root.appendingPathComponent("playlist-covers", isDirectory: true)
         database = try LibraryDatabase(url: root.appendingPathComponent("library.sqlite"))
         backups = LibraryBackup(library: database)
         sync = try SyncEngine.activate(library: database)
@@ -174,6 +196,8 @@ struct BilibiliCredentialAccess {
         downloads = try DownloadManager(root: root.appendingPathComponent("downloads"), provider: api, database: database)
         localPlaylists = try database.playlists()
         deletedPlaylist = try database.deletedPlaylist()
+        playlistOrganization = (try? database.state(PlaylistOrganization.self, key: "playlist-organization")) ?? .init()
+        playlistCoverImages.countLimit = 32
         importJob = try database.state(ImportJob.self, key: "import-job")
         player.onTrackChanged = { [weak self] track in self?.loadLyrics(track) }
         player.onError = { [weak self] error in self?.message = error.localizedDescription }
@@ -262,6 +286,7 @@ struct BilibiliCredentialAccess {
         isRestoringLibrary = true
         defer { isRestoringLibrary = false }
         libraryEpoch = UUID()
+        playlistTrackDrag = nil
         suggestionTask?.cancel(); searchSuggestions = []
         homePlaylistSnapshot = []
         homeShelves = nil
@@ -276,6 +301,7 @@ struct BilibiliCredentialAccess {
         player = NativePlaybackEngine(provider: api, database: database, cache: cache, restore: false, writesSuspended: true)
         await pendingRoute?.value; await pendingLyrics?.value; await pendingImport?.value
         await pendingFetch?.value; await pendingChoice?.value
+        await playlistReorderTask?.value
         busy = false
         do {
             let backups = backups
@@ -378,6 +404,9 @@ struct BilibiliCredentialAccess {
         let page: Int
         let hasMore: Bool
         let filter: String
+        let artist: String
+        let duration: PlaylistTrackFilter.Duration
+        let added: PlaylistAddedFilter
         let sort: PlaylistSortOrder
         let query: String
         let submitted: String
@@ -410,7 +439,8 @@ struct BilibiliCredentialAccess {
         rememberSearchResults()
         previousPages.append(BrowserPage(section: section, playlist: openedPlaylist, uploader: followedUploader,
             parts: expandedVideo, tracks: tracks, playlists: playlists, following: following,
-            page: page, hasMore: hasMore, filter: playlistQuery, sort: playlistSort,
+            page: page, hasMore: hasMore, filter: playlistQuery, artist: playlistArtist,
+            duration: playlistDuration, added: playlistAdded, sort: playlistSort,
             query: section == .search ? submittedSearch : query, submitted: submittedSearch, local: searchLocal,
             searchError: searchError, paginationError: paginationError,
             searchOrder: searchOrder, searchDuration: searchDuration,
@@ -440,6 +470,9 @@ struct BilibiliCredentialAccess {
         page = saved.page
         hasMore = saved.hasMore
         playlistQuery = saved.filter
+        playlistArtist = saved.artist
+        playlistDuration = saved.duration
+        playlistAdded = saved.added
         playlistSort = saved.sort
         query = saved.query
         submittedSearch = saved.submitted
@@ -476,7 +509,7 @@ struct BilibiliCredentialAccess {
     private func enterSection(_ destination: LibrarySection, cached: SearchResults? = nil) {
         expandedVideo = nil
         hasMore = false
-        playlistQuery = ""; historyDate = nil; historyEvents = []
+        resetPlaylistFilters(); historyDate = nil; historyEvents = []
         section = destination; followedUploader = nil; openedPlaylist = nil; page = 1; tracks = []; playlists = []; following = []
         returnAnchor = nil; listAnchor = nil
         if destination == .search {
@@ -535,6 +568,7 @@ struct BilibiliCredentialAccess {
             return
         }
         let sort = playlistSort
+        let filter = playlistFilter
         let sortedLocalPlaylist = openedPlaylist?.kind == "local" && sort != .manual
         // page represents the last successful response, never the in-flight request.
         let requestedPage = more ? page + 1 : 1
@@ -553,13 +587,15 @@ struct BilibiliCredentialAccess {
                 let destination = section
                 if let followedUploader { resultTracks = try await api.uploaderTracks(userID: followedUploader.id, page: requestedPage) }
                 else if let playlist = openedPlaylist {
-                    if sortedLocalPlaylist {
-                        let database = database, query = playlistQuery
+                    if playlist.kind == "local" {
+                        let database = database
                         resultTracks = try await Task.detached(priority: .userInitiated) {
-                            sort.ordered(try database.playlistTracks(playlistID: playlist.id, query: query))
+                            if sortedLocalPlaylist {
+                                return sort.ordered(try database.playlistTracks(playlistID: playlist.id, filter: filter))
+                            }
+                            return try database.playlistTracks(playlistID: playlist.id, filter: filter,
+                                                               limit: localLimit, offset: (requestedPage - 1) * 100)
                         }.value
-                    } else if playlist.kind == "local" {
-                        resultTracks = try database.playlistTracks(playlistID: playlist.id, query: playlistQuery, limit: localLimit, offset: (requestedPage - 1) * 100)
                     } else if playlist.kind == "favorite" {
                         let contents = try await api.favoriteContents(playlist)
                         try Task.checkCancellation()
@@ -708,7 +744,7 @@ struct BilibiliCredentialAccess {
         expandedVideo = nil
         followedUploader = nil
         following = []
-        playlistQuery = ""; openedPlaylist = playlist; tracks = []; page = 1; hasMore = false
+        resetPlaylistFilters(); openedPlaylist = playlist; tracks = []; page = 1; hasMore = false
         playlistSort = (playlist.kind == "local" || showingDownloads ? playlistSortDefaults.string(forKey: "playlist-view-order." + playlist.id) : nil)
             .flatMap(PlaylistSortOrder.init(rawValue:)) ?? .manual
         loadSection()
@@ -744,7 +780,7 @@ struct BilibiliCredentialAccess {
                 guard !busy else { throw APIError.unavailable("正在读取歌单，请稍候。") }
                 return tracks
             }
-            return try database.playlistTracks(playlistID: playlist.id, query: playlistQuery)
+            return try database.playlistTracks(playlistID: playlist.id, filter: playlistFilter)
         }
         return displayedTracks
     }
@@ -816,9 +852,18 @@ struct BilibiliCredentialAccess {
     func deletePlaylist(_ playlist: Playlist) {
         guard !isRestoringLibrary else { return }
         do {
+            let previousDeletion = deletedPlaylist
             try database.deletePlaylist(playlist.id)
             deletedPlaylist = try database.deletedPlaylist()
             localPlaylists = try database.playlists()
+            if let previousDeletion, previousDeletion.id != deletedPlaylist?.id {
+                let file = playlistOrganization.coverFiles[previousDeletion.id]
+                if updatePlaylistOrganization({
+                    $0.pinned.remove(previousDeletion.id)
+                    $0.folderAssignments.removeValue(forKey: previousDeletion.id)
+                    $0.coverFiles.removeValue(forKey: previousDeletion.id)
+                }) { removePlaylistCoverFile(file) }
+            }
             previousPages.removeAll { $0.playlist?.id == playlist.id }
             if openedPlaylist?.id == playlist.id { enterSection(.playlists) } else { loadSection() }
         }
@@ -1120,4 +1165,205 @@ struct BilibiliCredentialAccess {
         }
     }
     func shutdown() { suggestionTask?.cancel(); loginRetry?.cancel(); lan.shutdown(); compactPlayer.close(); pauseImport(); downloads.pauseAll(); player.shutdown() }
+}
+
+extension AppModel {
+    private func resetPlaylistFilters() {
+        playlistQuery = ""
+        playlistArtist = ""
+        playlistDuration = .any
+        playlistAdded = .any
+    }
+
+    func setPlaylistFilters(artist: String, duration: PlaylistTrackFilter.Duration, added: PlaylistAddedFilter) {
+        guard !isRestoringLibrary, openedPlaylist?.kind == "local" || showingDownloads else { return }
+        let artist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let added: PlaylistAddedFilter = showingDownloads ? .any : added
+        guard artist != playlistArtist || duration != playlistDuration || added != playlistAdded else { return }
+        playlistArtist = artist
+        playlistDuration = duration
+        playlistAdded = added
+        tracks = []
+        hasMore = false
+        loadSection()
+    }
+
+    func clearPlaylistFilters() {
+        guard hasPlaylistFilters else { return }
+        resetPlaylistFilters()
+        tracks = []
+        hasMore = false
+        loadSection()
+    }
+
+    var playlistFolders: [PlaylistFolder] { playlistOrganization.folders }
+
+    var pinnedPlaylists: [Playlist] {
+        localPlaylists.filter { playlistOrganization.pinned.contains($0.id) }
+    }
+
+    var unfiledPlaylists: [Playlist] {
+        libraryPlaylists.filter {
+            !playlistOrganization.pinned.contains($0.id) && playlistOrganization.folderAssignments[$0.id] == nil
+        }
+    }
+
+    func playlists(in folder: PlaylistFolder) -> [Playlist] {
+        localPlaylists.filter {
+            !playlistOrganization.pinned.contains($0.id) && playlistOrganization.folderAssignments[$0.id] == folder.id
+        }
+    }
+
+    func createPlaylistFolder(_ name: String) {
+        guard let name = availableFolderName(name) else { return }
+        updatePlaylistOrganization { $0.folders.append(PlaylistFolder(id: UUID().uuidString, name: name)) }
+    }
+
+    func renamePlaylistFolder(_ folder: PlaylistFolder, to name: String) {
+        guard let name = availableFolderName(name, excluding: folder.id) else { return }
+        updatePlaylistOrganization {
+            guard let index = $0.folders.firstIndex(where: { $0.id == folder.id }) else { return }
+            $0.folders[index].name = name
+        }
+    }
+
+    func deletePlaylistFolder(_ folder: PlaylistFolder) {
+        updatePlaylistOrganization {
+            $0.folders.removeAll { $0.id == folder.id }
+            $0.folderAssignments = $0.folderAssignments.filter { $0.value != folder.id }
+        }
+    }
+
+    private func availableFolderName(_ raw: String, excluding id: String? = nil) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        guard !playlistFolders.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+            message = "已有同名文件夹。"
+            return nil
+        }
+        return name
+    }
+
+    func togglePin(for playlist: Playlist) {
+        guard playlist.kind == "local" else { return }
+        updatePlaylistOrganization {
+            if $0.pinned.contains(playlist.id) { $0.pinned.remove(playlist.id) }
+            else { $0.pinned.insert(playlist.id) }
+        }
+    }
+
+    func placePlaylist(_ playlist: Playlist, in folder: PlaylistFolder?) {
+        guard playlist.kind == "local", folder == nil || playlistFolders.contains(where: { $0.id == folder?.id }) else { return }
+        updatePlaylistOrganization { $0.folderAssignments[playlist.id] = folder?.id }
+    }
+
+    @discardableResult
+    private func updatePlaylistOrganization(_ edit: (inout PlaylistOrganization) -> Void) -> Bool {
+        guard !isRestoringLibrary else { return false }
+        var updated = playlistOrganization
+        edit(&updated)
+        do {
+            try database.saveState(updated, key: "playlist-organization")
+            playlistOrganization = updated
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    func playlistCover(for playlist: Playlist) -> NSImage? {
+        guard let file = playlistOrganization.coverFiles[playlist.id] else { return nil }
+        if let image = playlistCoverImages.object(forKey: file as NSUUID) { return image }
+        guard let image = NSImage(contentsOf: playlistCoverURL(file)) else { return nil }
+        playlistCoverImages.setObject(image, forKey: file as NSUUID)
+        return image
+    }
+
+    func choosePlaylistCover(for playlist: Playlist) {
+        guard !isRestoringLibrary, playlist.kind == "local" else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.image]
+        panel.prompt = "使用此图片"
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        do { try storePlaylistCover(source, for: playlist) }
+        catch { message = error.localizedDescription }
+    }
+
+    private func storePlaylistCover(_ source: URL, for playlist: Playlist) throws {
+        guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 640
+              ] as CFDictionary) else { throw APIError.unavailable("无法读取这张图片。") }
+        let data = NSMutableData()
+        guard let output = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw APIError.unavailable("无法保存这张图片。")
+        }
+        CGImageDestinationAddImage(output, thumbnail, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+        guard CGImageDestinationFinalize(output) else { throw APIError.unavailable("无法保存这张图片。") }
+        let file = UUID()
+        let previous = playlistOrganization.coverFiles[playlist.id]
+        try FileManager.default.createDirectory(at: playlistCoverDirectory, withIntermediateDirectories: true)
+        try (data as Data).write(to: playlistCoverURL(file), options: .atomic)
+        if updatePlaylistOrganization({ $0.coverFiles[playlist.id] = file }) { removePlaylistCoverFile(previous) }
+        else { removePlaylistCoverFile(file) }
+    }
+
+    func resetPlaylistCover(for playlist: Playlist) {
+        guard let file = playlistOrganization.coverFiles[playlist.id] else { return }
+        if updatePlaylistOrganization({ $0.coverFiles.removeValue(forKey: playlist.id) }) { removePlaylistCoverFile(file) }
+    }
+
+    private func playlistCoverURL(_ file: UUID) -> URL {
+        playlistCoverDirectory.appendingPathComponent(file.uuidString).appendingPathExtension("jpg")
+    }
+
+    private func removePlaylistCoverFile(_ file: UUID?) {
+        guard let file else { return }
+        playlistCoverImages.removeObject(forKey: file as NSUUID)
+        try? FileManager.default.removeItem(at: playlistCoverURL(file))
+    }
+
+    func beginPlaylistTrackDrag(_ track: Track, additional: [Track]) -> UUID {
+        let drag = PlaylistTrackDrag(track: track, additional: additional, playlistID: openedPlaylist?.id)
+        playlistTrackDrag = drag
+        return drag.id
+    }
+
+    func canDropPlaylistTrack(on playlist: Playlist) -> Bool {
+        !isRestoringLibrary && playlist.kind == "local" && playlistTrackDrag?.playlistID != playlist.id && playlistTrackDrag != nil
+    }
+
+    func canReorderPlaylistTrack(relativeTo target: Track) -> Bool {
+        guard canReorderPlaylist, let drag = playlistTrackDrag else { return false }
+        return drag.track.id != target.id && drag.playlistID == openedPlaylist?.id
+    }
+
+    func addDraggedTracks(_ id: UUID, to playlist: Playlist) {
+        guard !isRestoringLibrary, playlist.kind == "local", localPlaylists.contains(where: { $0.id == playlist.id }),
+              let drag = playlistTrackDrag, drag.id == id, drag.playlistID != playlist.id else { return }
+        playlistTrackDrag = nil
+        add(drag.additional.isEmpty ? [drag.track] : drag.additional, to: playlist)
+    }
+
+    func reorderDraggedTrack(_ id: UUID, relativeTo target: Track, after: Bool) {
+        guard canReorderPlaylist, let playlist = openedPlaylist,
+              let drag = playlistTrackDrag, drag.id == id, drag.playlistID == playlist.id, drag.track.id != target.id else { return }
+        playlistTrackDrag = nil
+        let database = database, pages = page, pending = playlistReorderTask
+        playlistReorderTask = Task { [weak self] in
+            await pending?.value
+            guard let self, !isRestoringLibrary else { return }
+            do {
+                let changed = try await Task.detached(priority: .userInitiated) {
+                    try database.moveTrack(drag.track.id, in: playlist.id, relativeTo: target.id, after: after)
+                }.value
+                if changed, openedPlaylist?.id == playlist.id { loadSection(restoringPages: max(pages, page)) }
+            } catch { message = error.localizedDescription }
+        }
+    }
 }

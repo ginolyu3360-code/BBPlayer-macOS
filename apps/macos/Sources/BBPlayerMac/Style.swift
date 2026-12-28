@@ -18,22 +18,66 @@ extension Color {
 }
 actor ArtworkLoader {
     static let shared = ArtworkLoader()
-    private let cache = NSCache<NSURL, NSImage>()
-    init() { cache.totalCostLimit = 24 * 1024 * 1024 }
-    func image(_ url: URL) async throws -> NSImage? {
-        if let cached = cache.object(forKey: url as NSURL) { return cached }
-        let data: Data
-        if url.isFileURL { data = try Data(contentsOf: url) }
-        else { let result = try await URLSession.shared.data(from: url); guard let response = result.1 as? HTTPURLResponse, response.statusCode == 200 else { return nil }; data = result.0 }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 640, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
-        let result = NSImage(cgImage: image, size: .zero); cache.setObject(result, forKey: url as NSURL, cost: image.bytesPerRow * image.height); return result
+    // NSCache supports concurrent reads. Cached images are never mutated.
+    private nonisolated(unsafe) let cache = NSCache<NSURL, NSImage>()
+    private nonisolated(unsafe) let thumbnails = NSCache<NSURL, NSImage>()
+
+    nonisolated func cachedThumbnail(_ url: URL) -> NSImage? {
+        let key = url as NSURL
+        return thumbnails.object(forKey: key) ?? cache.object(forKey: key)
+    }
+    private var requests: [URL: Task<Data?, Error>] = [:]
+
+    init() {
+        cache.totalCostLimit = 24 * 1024 * 1024
+        thumbnails.totalCostLimit = 6 * 1024 * 1024
+    }
+
+    func image(_ url: URL, thumbnail: Bool = false) async throws -> NSImage? {
+        try Task.checkCancellation()
+        let key = url as NSURL
+        let target = thumbnail ? thumbnails : cache
+        if let cached = target.object(forKey: key) ?? cache.object(forKey: key) { return cached }
+        // Concurrent artwork, backdrop and tint views share a single transfer.
+        let data = try await bytes(for: url)
+        try Task.checkCancellation()
+        if let cached = target.object(forKey: key) { return cached }
+        guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: thumbnail ? 128 : 640,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary) else { return nil }
+        let result = NSImage(cgImage: image, size: .zero)
+        target.setObject(result, forKey: key, cost: image.bytesPerRow * image.height)
+        return result
+    }
+
+    private func bytes(for url: URL) async throws -> Data? {
+        if let active = requests[url] { return try await active.value }
+        let request = Task<Data?, Error> {
+            if url.isFileURL { return try Data(contentsOf: url, options: .mappedIfSafe) }
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return data
+        }
+        requests[url] = request
+        defer { requests[url] = nil }
+        return try await request.value
     }
 }
 struct Artwork: View {
     var url: URL?
     var radius: CGFloat = 12
     var seed: String? = nil
-    @State private var image: NSImage?
+    var thumbnail = false
+    @State private var loaded: (url: URL, image: NSImage)?
+    private var image: NSImage? {
+        guard let url else { return nil }
+        if loaded?.url == url { return loaded?.image }
+        return thumbnail ? ArtworkLoader.shared.cachedThumbnail(url) : nil
+    }
     @Environment(\.playbackColors) private var colors
     var body: some View {
         // Let the slot determine layout, even when the image is wider than its frame.
@@ -55,10 +99,14 @@ struct Artwork: View {
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .contentShape(Rectangle())
             .task(id: url) {
-                image = nil
+                loaded = nil
                 guard let url else { return }
-                let loaded = try? await ArtworkLoader.shared.image(url)
-                if !Task.isCancelled { image = loaded }
+                if thumbnail, let hit = ArtworkLoader.shared.cachedThumbnail(url) {
+                    loaded = (url, hit)
+                    return
+                }
+                let loaded = try? await ArtworkLoader.shared.image(url, thumbnail: thumbnail)
+                if !Task.isCancelled, let loaded { self.loaded = (url, loaded) }
             }
     }
 }

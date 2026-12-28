@@ -1,7 +1,30 @@
 import BBPlayerCore
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct QueueRow: Identifiable {
+    struct ID: Hashable {
+        let source: String
+        let occurrence: Int
+    }
+
+    let id: ID
+    let index: Int
+    let track: Track
+
+    static func rows(_ queue: [Track]) -> [QueueRow] {
+        var seen: [String: Int] = [:]
+        return queue.enumerated().map { index, track in
+            let occurrence = seen[track.id, default: 0]
+            seen[track.id] = occurrence + 1
+            return QueueRow(id: ID(source: track.id, occurrence: occurrence), index: index, track: track)
+        }
+    }
+}
 
 struct QueueView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.playbackColors) private var colors
     @Bindable var model: AppModel
 
     var body: some View {
@@ -10,13 +33,17 @@ struct QueueView: View {
             ContentUnavailableView("播放队列为空", systemImage: "list.bullet",
                                    description: Text("播放歌曲，或从歌曲菜单加入队列。"))
         } else {
+            let rows = QueueRow.rows(player.snapshot.queue)
             List {
-                ForEach(Array(player.snapshot.queue.enumerated()), id: \.offset) { index, track in
+                ForEach(rows) { row in
+                    let index = row.index, track = row.track
                     let current = index == player.snapshot.index
                     HStack(spacing: 8) {
                         Image(systemName: current ? "speaker.wave.2.fill" : "line.3.horizontal")
                             .frame(width: 18)
                             .accessibilityLabel(current ? "正在播放" : "拖动调整顺序")
+                        Artwork(url: track.coverURL, radius: 6, seed: track.id, thumbnail: true)
+                            .frame(width: 34, height: 34)
                         Button { player.skip(to: index) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title).lineLimit(1)
@@ -28,12 +55,15 @@ struct QueueView: View {
                             Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
                             Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
                         }
-                    }.padding(.vertical, 4)
+                    }.padding(.vertical, 5)
+                    .listRowBackground(current ? colors.selection : Color.clear)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: current)
                     .background { if index == 0 { OverlayScroller() } }
                 }.onMove { offsets, destination in
                     player.moveQueue(fromOffsets: offsets, toOffset: destination)
                 }
             }.listStyle(.plain).scrollContentBackground(.hidden)
+                .animation(reduceMotion || rows.count > 300 ? nil : .easeInOut(duration: 0.2), value: rows.map(\.id))
         }
     }
 }
@@ -342,7 +372,7 @@ struct ImportSearchView: View {
             if searched && !searching && error == nil && candidates.isEmpty {
                 ContentUnavailableView("没有搜索结果", systemImage: "magnifyingglass", description: Text("尝试只搜歌名、减少关键词，或直接粘贴已找到的 B 站视频链接。"))
             } else {
-                SourceCandidateList(candidates: candidates, select: select, preview: preview)
+                SourceCandidateList(candidates: candidates, select: select, preview: preview, song: song)
             }
         }.padding(22).frame(width: 690, height: 500)
             .buttonStyle(MDButtonStyle()).background(colors.backdrop)
@@ -383,6 +413,7 @@ struct SourceCandidateList: View {
     let candidates: [Track]
     let select: (Track) -> Void
     let preview: (Track) -> Void
+    var song: ExternalSong? = nil
 
     var body: some View {
         MusicScrollView {
@@ -394,6 +425,7 @@ struct SourceCandidateList: View {
                             Text(track.title).font(.body.weight(.medium)).lineLimit(2).help(track.title)
                             Text(track.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading)
+                        if let song { SearchMatchBadge(song: song, track: track) }
                         if track.duration > 0 {
                             Text(MD.time(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
@@ -453,6 +485,11 @@ struct SelectableTrackList: View {
                     MusicListRow(model: model, track: track, index: index + 1, play: { play(track) }) {
                         actions([track])
                     }
+                    .modifier(PlaylistTrackReorder(model: model, target: track))
+                    .onDrag {
+                        let selectedTracks = selection.contains(track.id) && selection.count > 1 ? selected(selection) : []
+                        return playlistTrackProvider(model.beginPlaylistTrackDrag(track, additional: selectedTracks))
+                    }
                     .tag(track.id).id(track.id)
                     .background {
                         if index == 0 && playlist == nil { OverlayScroller() }
@@ -494,12 +531,14 @@ struct SelectableTrackList: View {
             }
         }
         .onChange(of: selectionScope) { _, _ in selection = [] }
-        .onChange(of: tracks.map(\.id)) { _, ids in selection.formIntersection(Set(ids)) }
+        .onChange(of: tracks) { _, current in
+            if !selection.isEmpty { selection.formIntersection(Set(current.lazy.map(\.id))) }
+        }
         .task(id: durationRequest) {
             guard let durationRequest else { return }
             do {
                 for try await summary in model.database.playlistDurations(playlistID: durationRequest.playlistID,
-                                                                           query: durationRequest.query) {
+                                                                           filter: durationRequest.filter) {
                     guard !Task.isCancelled else { return }
                     durationSummary = (durationRequest, summary)
                 }
@@ -514,12 +553,12 @@ struct SelectableTrackList: View {
 
     private struct DurationRequest: Equatable {
         let playlistID: String
-        let query: String
+        let filter: PlaylistTrackFilter
     }
 
     private var durationRequest: DurationRequest? {
         guard let playlist, playlist.kind == "local" else { return nil }
-        return DurationRequest(playlistID: playlist.id, query: model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines))
+        return DurationRequest(playlistID: playlist.id, filter: model.playlistFilter)
     }
 
     private func rowPosition(_ id: String) -> some View {
@@ -576,7 +615,7 @@ struct SelectableTrackList: View {
         }
         if let playlist = model.openedPlaylist, playlist.kind == "local" {
             Divider()
-            if model.playlistSort == .manual, model.playlistQuery.isEmpty {
+            if model.canReorderPlaylist {
                 Button("在歌单中上移") { move(track, in: playlist, forward: false) }
                 Button("在歌单中下移") { move(track, in: playlist, forward: true) }
             }
@@ -585,7 +624,7 @@ struct SelectableTrackList: View {
     }
 
     private func move(_ track: Track, in playlist: Playlist, forward: Bool) {
-        do { try model.database.moveTrack(track.id, in: playlist.id, forward: forward); model.loadSection() }
+        do { try model.database.moveTrack(track.id, in: playlist.id, forward: forward); model.loadSection(restoringPages: model.page) }
         catch { model.message = error.localizedDescription }
     }
 }
@@ -669,7 +708,7 @@ private struct MusicListRow<Actions: View>: View {
                         .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.65)
                 }
             }.frame(width: 29)
-            Artwork(url: track.coverURL, radius: 7, seed: track.id).frame(width: 38, height: 38)
+            Artwork(url: track.coverURL, radius: 7, seed: track.id, thumbnail: true).frame(width: 38, height: 38)
                 .overlay {
                     if hovered {
                         Button {
@@ -738,6 +777,7 @@ struct TrackRow: View {
     @State private var replacementSongID: UUID?
     var body: some View {
         MusicListRow(model: model, track: track, index: index, play: { model.play(track) }) { actions }
+            .onDrag { playlistTrackProvider(model.beginPlaylistTrackDrag(track, additional: [])) }
             .onTapGesture(count: 2) { model.play(track) }.contextMenu { actions }
             .sheet(isPresented: Binding(get: { replacementSongID != nil }, set: { if !$0 { replacementSongID = nil } }), onDismiss: { model.player.endPreview() }) {
                 if let replacementSongID { SourceReplacementView(model: model, songID: replacementSongID, original: track) }
@@ -775,8 +815,7 @@ struct PlaylistControls: View {
     var playlistMenu: AnyView? = nil
 
     private var filtered: Bool {
-        (playlist.kind == "local" || model.showingDownloads)
-            && !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (playlist.kind == "local" || model.showingDownloads) && model.hasPlaylistFilters
     }
     private var whole: Bool {
         playlist.kind == "local" || model.showingDownloads || playlist.kind == "favorite"
@@ -882,7 +921,7 @@ struct PlaylistCover: View {
 
     var body: some View {
         HStack(spacing: 18) {
-            Artwork(url: playlist.coverURL ?? fallback, radius: 14, seed: playlist.id)
+            PlaylistArtwork(model: model, playlist: playlist, fallback: fallback, radius: 14)
                 .frame(width: 120, height: 120).shadow(color: .black.opacity(0.12), radius: 6, y: 3)
             VStack(alignment: .leading, spacing: 8) {
                 Text(playlist.kind == "downloads" ? "离线音乐" : playlist.kind == "local" ? "我的歌单" : "B 站")
@@ -895,7 +934,7 @@ struct PlaylistCover: View {
                     }.buttonStyle(.plain).help(expanded ? "收起简介" : "展开简介")
                 }
                 if let model {
-                    let filtered = !model.playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let filtered = model.hasPlaylistFilters
                     Text(PlaylistTimeSummary.text(count: playlist.count, tracks: tracks, hasMore: model.hasMore,
                                                   filtered: filtered, fullDuration: fullDuration))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -908,5 +947,199 @@ struct PlaylistCover: View {
                                                 startPoint: .topLeading, endPoint: .bottomTrailing),
                                   in: RoundedRectangle(cornerRadius: 19))
         .padding(.horizontal, 8).padding(.bottom, 10)
+    }
+}
+
+struct PlaylistArtwork: View {
+    let model: AppModel?
+    let playlist: Playlist
+    var fallback: URL? = nil
+    var radius: CGFloat = 10
+
+    var body: some View {
+        if let image = model?.playlistCover(for: playlist) {
+            Color.clear
+                .overlay {
+                    Image(nsImage: image).resizable().scaledToFill()
+                }
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+                .accessibilityHidden(true)
+        } else {
+            Artwork(url: playlist.coverURL ?? fallback, radius: radius, seed: playlist.id)
+        }
+    }
+}
+
+struct PlaylistOrganizationMenu: View {
+    let model: AppModel
+    let playlist: Playlist
+
+    var body: some View {
+        Button(model.playlistOrganization.pinned.contains(playlist.id) ? "取消置顶" : "置顶歌单") {
+            model.togglePin(for: playlist)
+        }
+        if !model.playlistFolders.isEmpty {
+            let folderID = model.playlistOrganization.folderAssignments[playlist.id]
+            Menu("移动到文件夹") {
+                Button("未分组") { model.placePlaylist(playlist, in: nil) }.disabled(folderID == nil)
+                ForEach(model.playlistFolders) { folder in
+                    Button(folder.name) { model.placePlaylist(playlist, in: folder) }.disabled(folderID == folder.id)
+                }
+            }
+        }
+        Divider()
+        Button("更换封面…") { model.choosePlaylistCover(for: playlist) }
+        if model.playlistOrganization.coverFiles[playlist.id] != nil {
+            Button("恢复默认封面") { model.resetPlaylistCover(for: playlist) }
+        }
+    }
+}
+
+struct PlaylistFilterMenu: View {
+    let model: AppModel
+    @State private var presented = false
+    @State private var artist = ""
+    @State private var duration: PlaylistTrackFilter.Duration = .any
+    @State private var added: PlaylistAddedFilter = .any
+
+    var body: some View {
+        let active = !model.playlistArtist.isEmpty || model.playlistDuration != .any || model.playlistAdded != .any
+        Button {
+            artist = model.playlistArtist
+            duration = model.playlistDuration
+            added = model.playlistAdded
+            presented = true
+        } label: {
+            Label("筛选", systemImage: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .buttonStyle(.borderless)
+        .popover(isPresented: $presented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("歌手", text: $artist, prompt: Text("输入歌手名称"))
+                    .onSubmit(apply)
+                Picker("时长", selection: $duration) {
+                    ForEach(PlaylistTrackFilter.Duration.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                if !model.showingDownloads {
+                    Picker("加入日期", selection: $added) {
+                        ForEach(PlaylistAddedFilter.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                }
+                HStack {
+                    Button("清除筛选") { model.clearPlaylistFilters(); presented = false }
+                        .disabled(!model.hasPlaylistFilters)
+                    Spacer()
+                    Button("应用", action: apply).keyboardShortcut(.defaultAction)
+                }
+            }.padding(16).frame(width: 280)
+        }
+    }
+
+    private func apply() {
+        model.setPlaylistFilters(artist: artist, duration: duration, added: added)
+        presented = false
+    }
+}
+
+private let playlistTrackDragType = UTType(exportedAs: "com.bbplayer.macos.playlist-track", conformingTo: .data)
+
+private func playlistTrackProvider(_ id: UUID) -> NSItemProvider {
+    let provider = NSItemProvider()
+    let data = Data(id.uuidString.utf8)
+    provider.registerDataRepresentation(forTypeIdentifier: playlistTrackDragType.identifier, visibility: .ownProcess) { completion in
+        completion(data, nil)
+        return nil
+    }
+    return provider
+}
+
+private func receivePlaylistTrack(_ providers: [NSItemProvider], perform: @escaping @MainActor (UUID) -> Void) -> Bool {
+    guard let provider = providers.first, providers.count == 1,
+          provider.hasItemConformingToTypeIdentifier(playlistTrackDragType.identifier) else { return false }
+    provider.loadDataRepresentation(forTypeIdentifier: playlistTrackDragType.identifier) { data, _ in
+        guard let data, data.count == 36, let text = String(data: data, encoding: .utf8),
+              let id = UUID(uuidString: text) else { return }
+        Task { @MainActor in perform(id) }
+    }
+    return true
+}
+
+extension View {
+    func playlistTrackDrop(model: AppModel, playlist: Playlist) -> some View {
+        modifier(PlaylistSidebarDrop(model: model, playlist: playlist))
+    }
+}
+
+private struct PlaylistSidebarDrop: ViewModifier {
+    let model: AppModel
+    let playlist: Playlist
+    @State private var targeted = false
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if playlist.kind == "local" {
+            content
+                .overlay {
+                    if targeted {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onDrop(of: [playlistTrackDragType], isTargeted: $targeted) { providers in
+                    guard model.canDropPlaylistTrack(on: playlist) else { return false }
+                    return receivePlaylistTrack(providers) { model.addDraggedTracks($0, to: playlist) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+private struct PlaylistTrackReorder: ViewModifier {
+    let model: AppModel
+    let target: Track
+    @State private var side: Bool?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if model.canReorderPlaylist {
+            content
+                .overlay(alignment: side == true ? .bottom : .top) {
+                    if side != nil {
+                        Capsule().fill(Color.accentColor).frame(height: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onDrop(of: [playlistTrackDragType], delegate: ReorderDrop(
+                    model: model, target: target, side: $side
+                ))
+        } else {
+            content
+        }
+    }
+}
+
+private struct ReorderDrop: DropDelegate {
+    let model: AppModel
+    let target: Track
+    // MusicListRow uses 38 pt artwork and 5 pt vertical insets.
+    private let rowHeight: CGFloat = 48
+    @Binding var side: Bool?
+
+    func validateDrop(info: DropInfo) -> Bool { model.canReorderPlaylistTrack(relativeTo: target) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let after = info.location.y >= rowHeight / 2
+        if side != after { side = after }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) { side = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        side = nil
+        let after = info.location.y >= rowHeight / 2
+        return receivePlaylistTrack(info.itemProviders(for: [playlistTrackDragType])) {
+            model.reorderDraggedTrack($0, relativeTo: target, after: after)
+        }
     }
 }

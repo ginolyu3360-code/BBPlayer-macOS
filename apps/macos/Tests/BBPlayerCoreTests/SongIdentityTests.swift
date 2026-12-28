@@ -15,6 +15,7 @@ final class SongIdentityTests: XCTestCase {
         try database.pool.write { db in
             try db.execute(sql: """
                 DROP TRIGGER history_capture_source;
+                DROP TABLE playlist_addition;
                 DROP TABLE history_source_snapshot;
                 DROP TABLE song_source;
                 DROP TABLE library_song;
@@ -24,7 +25,7 @@ final class SongIdentityTests: XCTestCase {
                 DROP TABLE sync_revision;
                 DROP TABLE sync_like;
                 DROP TABLE sync_lyric_choice;
-                DELETE FROM grdb_migrations WHERE identifier IN ('native-v2-song-identity','native-v3-sync');
+                DELETE FROM grdb_migrations WHERE identifier IN ('native-v2-song-identity','native-v3-sync','native-v4-playlist-additions');
                 """)
         }
         try database.pool.close()

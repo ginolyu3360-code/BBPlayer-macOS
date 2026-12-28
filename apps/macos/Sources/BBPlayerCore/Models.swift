@@ -147,6 +147,7 @@ public struct PlayerPreferences: Codable, Sendable {
     public var autoplay = false
     public var normalization = true
     public var spectrum = true
+    public var waveformProgress: Bool? = nil
     public var fluidBackground = true
     public var floatingLyrics = false
     public var floatingLocked = true

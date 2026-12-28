@@ -1,0 +1,159 @@
+import SwiftUI
+import BBPlayerCore
+
+extension AppModel {
+    func toggleCurrentTrackLike() {
+        guard !isRestoringLibrary, let track = player.currentTrack, track.source == "bilibili" else { return }
+        do {
+            let next = try !database.isLiked(trackID: track.id)
+            try database.setLiked(next, track: track)
+            currentTrackIsLiked = next
+        } catch { message = error.localizedDescription }
+    }
+}
+
+struct PlaylistMosaic: View {
+    let model: AppModel
+    let playlist: Playlist
+    @State private var covers: [URL] = []
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Color.clear.aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image = model.playlistCover(for: playlist) {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else if let url = playlist.coverURL {
+                    Artwork(url: url, radius: 0)
+                } else if covers.count > 1 {
+                    GeometryReader { [covers] proxy in
+                        let side = proxy.size.width / 2
+                        ForEach(0..<4, id: \.self) { i in
+                            Artwork(url: covers[i % covers.count], radius: 0)
+                                .frame(width: side, height: side)
+                                .offset(x: CGFloat(i % 2) * side, y: CGFloat(i / 2) * side)
+                        }
+                    }
+                } else {
+                    Artwork(url: covers.first, radius: 0, seed: playlist.id)
+                }
+            }
+            .scaleEffect(hovered && !reduceMotion ? 1.035 : 1)
+            .clipShape(RoundedRectangle(cornerRadius: 13))
+            .overlay(alignment: .bottomTrailing) {
+                if hovered {
+                    Image(systemName: "arrow.up.right").font(.headline).foregroundStyle(.white)
+                        .frame(width: 32, height: 32).background(.black.opacity(0.55), in: Circle()).padding(9)
+                        .accessibilityHidden(true)
+                }
+            }
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovered)
+            .task(id: playlist) {
+                guard playlist.kind == "local", playlist.coverURL == nil else { return }
+                let db = model.database, id = playlist.id
+                let urls = await Task.detached(priority: .utility) { try? db.playlistArtwork(id) }.value
+                if !Task.isCancelled { covers = urls ?? [] }
+            }
+    }
+}
+
+struct DiscoveryCard: View {
+    let tracks: [Track]
+    let play: () -> Void
+    @Environment(\.playbackColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: play) {
+            VStack(spacing: 13) {
+                ZStack {
+                    ForEach(Array(tracks.prefix(3).enumerated().reversed()), id: \.element.id) { index, track in
+                        let step: CGFloat = index == 0 ? 0 : index == 1 ? -1 : 1
+                        Artwork(url: track.coverURL, radius: 9, seed: track.id)
+                            .frame(width: 88, height: 88)
+                            .shadow(color: .black.opacity(0.18), radius: 6, y: 4)
+                            .rotationEffect(.degrees(Double(step) * 12))
+                            .offset(x: step * (hovered && !reduceMotion ? 46 : 38), y: index == 0 ? 0 : 5)
+                            .accessibilityHidden(true)
+                    }
+                }.frame(height: 110)
+                Label("随机发现", systemImage: "shuffle").font(.headline)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(colors.selection, in: RoundedRectangle(cornerRadius: 20))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: hovered)
+            .help("从曲库随机挑选并播放一组歌曲")
+    }
+}
+
+// Observe only gestures inside this window. A horizontal shelf or text editor keeps its own events.
+struct BrowserBackGesture: NSViewRepresentable {
+    let enabled: Bool
+    let back: () -> Void
+
+    final class Region: NSView {
+        var back: (() -> Void)?
+        private var monitor: Any?
+        private var distance: CGFloat?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.swipe, .scrollWheel]) { [weak self] event in
+                self?.observe(event)
+                return event
+            }
+        }
+
+        private func observe(_ event: NSEvent) {
+            guard let back, let window, event.window === window, window.isKeyWindow,
+                  !(window.firstResponder is NSTextView), window.attachedSheet == nil else {
+                distance = nil
+                return
+            }
+            if event.type == .swipe || event.phase.contains(.began) {
+                distance = nil
+                let point = convert(event.locationInWindow, from: nil)
+                guard bounds.contains(point) else { return }
+                var ancestor = window.contentView?.hitTest(event.locationInWindow)
+                while let view = ancestor {
+                    if let scroll = view as? NSScrollView,
+                       (scroll.documentView?.bounds.width ?? 0) > scroll.contentSize.width + 2 { return }
+                    ancestor = view.superview
+                }
+                if event.type == .swipe {
+                    if event.deltaX > 0 && abs(event.deltaY) < event.deltaX { back() }
+                    return
+                }
+                if point.x < 48 { distance = 0 }
+            }
+            guard let previous = distance, event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return }
+            if event.phase.contains(.cancelled) || abs(event.scrollingDeltaY) > max(4, abs(event.scrollingDeltaX)) {
+                distance = nil
+            } else if event.phase.contains(.ended) {
+                distance = nil
+                if previous > 80 { back() }
+            } else {
+                distance = max(0, previous + event.scrollingDeltaX)
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            distance = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Region { Region() }
+    func updateNSView(_ view: Region, context: Context) { view.back = enabled ? back : nil }
+    static func dismantleNSView(_ view: Region, coordinator: ()) { view.stop() }
+}

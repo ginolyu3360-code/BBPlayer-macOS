@@ -21,16 +21,23 @@ import AppKit
     public private(set) var streamInfo: AudioStreamInfo?
     public private(set) var errorMessage: String?
     public private(set) var spectrum: [Float] = Array(repeating: 0, count: 48)
+    public private(set) var waveform: [Float] = []
     public private(set) var lyrics = LyricDocument()
     public private(set) var sleepEnd: Date?
     public var preferences = PlayerPreferences() { didSet { applyPreferences() } }
-    public var visualizerVisible = false { didSet { updateSpectrumDemand() } }
+    public var visualizerVisible = false { didSet { if oldValue != visualizerVisible { updateSpectrumDemand() } } }
+    public var waveformVisible = false { didSet { if oldValue != waveformVisible { updateSpectrumDemand() } } }
+    public var lyricsVisible = false { didSet { if oldValue != lyricsVisible { updateSpectrumDemand() } } }
     public var onTrackChanged: ((Track) -> Void)?
     public var onError: ((Error) -> Void)?
     public var currentTrack: Track? { snapshot.queue.indices.contains(snapshot.index) ? snapshot.queue[snapshot.index] : nil }
     public var isPlaybackRequested: Bool { wantsPlayback }
     /// Read the media clock only while a visible animation requests a frame.
-    public var renderPosition: Double { let time = player.currentTime().seconds; return time.isFinite ? max(0, time) : position }
+    public var renderPosition: Double {
+        guard seekToken == nil, loadedTrackID != nil else { return position }
+        let time = player.currentTime().seconds
+        return time.isFinite ? max(0, time) : position
+    }
     public var diagnostics: [String: String] {
         ["timeControl": String(player.timeControlStatus.rawValue), "rate": String(player.rate), "waiting": player.reasonForWaitingToPlay?.rawValue ?? "", "itemStatus": String(player.currentItem?.status.rawValue ?? -1), "requested": String(wantsPlayback), "repeat": snapshot.repeatMode.rawValue, "bufferedAhead": String(bufferedAhead), "bufferRecovery": String(waitingForBuffer), "segmented": String(resourceLoader?.isSegmented == true)]
     }
@@ -85,6 +92,7 @@ import AppKit
     @ObservationIgnored private var equalizerDetach: Task<Void, Never>?
     @ObservationIgnored private let pcm: OpaquePointer
     @ObservationIgnored private var spectrumTimer: Timer?
+    @ObservationIgnored private var samplingInterval = 0.0
     @ObservationIgnored private var sleepTimer: Timer?
     @ObservationIgnored private var libraryWritesSuspended: Bool
     @ObservationIgnored private var hasShutdown = false
@@ -105,6 +113,11 @@ import AppKit
     @ObservationIgnored private var fftOutImag = [Float](repeating: 0, count: 1024)
     @ObservationIgnored private var fftWindow = [Float](repeating: 0, count: 1024)
     @ObservationIgnored private var fft: vDSP_DFT_Setup?
+    private static let spectrumBins: [Range<Int>] = (0..<48).map { band in
+        let lower = max(1, Int(pow(512, Double(band) / 48)))
+        let upper = max(lower + 1, Int(pow(512, Double(band + 1) / 48)))
+        return lower..<min(512, upper)
+    }
 
     public init(provider: any MediaSourceProvider, database: LibraryDatabase, cache: AudioCache, restore: Bool = true, writesSuspended: Bool = false, allowAutoplay: Bool = true) {
         self.provider = provider; self.database = database; self.cache = cache
@@ -212,6 +225,7 @@ import AppKit
         previousPosition = nil
         _ = accumulator.update(clock: ProcessInfo.processInfo.systemUptime, audible: false)
         let seeking = UUID(); seekToken = seeking
+        if !waveform.isEmpty { waveform = [] }
         player.seek(to: CMTime(seconds: target, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in if self?.seekToken == seeking { self?.seekToken = nil } }
         }
@@ -364,6 +378,8 @@ import AppKit
         let savedRecovery = recovery
         stop(); if recovering { recovery = savedRecovery; recovery.restartAttempt() }
         wantsPlayback = autoplay; refreshedSource = refresh; snapshot.index = index; snapshot.position = requestedPosition ?? 0; position = requestedPosition ?? 0; errorMessage = nil; isLoading = true
+        duration = track.duration.isFinite ? max(0, track.duration) : 0
+        chapters = []
         sourceIsLocal = track.source == "local"
         let token = UUID(); generation = token
         startupClock = ProcessInfo.processInfo.systemUptime; startupTiming = PlaybackTiming()
@@ -570,8 +586,9 @@ import AppKit
         } else if equalizerStatus != 0 { equalizerStatus = 0 }
         guard loadedTrackID != nil else { return }
         let time = player.currentTime().seconds
-        if time.isFinite { position = max(0, time) }
-        if let item = player.currentItem, item.status == .readyToPlay, item.duration.seconds.isFinite, item.duration.seconds > 0 { self.duration = item.duration.seconds }
+        if seekToken == nil, time.isFinite, position != max(0, time) { position = max(0, time) }
+        if let item = player.currentItem, item.status == .readyToPlay, item.duration.seconds.isFinite,
+           item.duration.seconds > 0, duration != item.duration.seconds { duration = item.duration.seconds }
         let audible = player.timeControlStatus == .playing && player.rate > 0
         let clock = ProcessInfo.processInfo.systemUptime
         resumeBufferedPlayback()
@@ -659,7 +676,8 @@ import AppKit
         return tap
     }
     private func updateSpectrumDemand() {
-        let interval = visualizerVisible || preferences.floatingLyrics ? 0.25 : 1.0
+        let waveformRequested = waveformVisible && preferences.waveformProgress == true
+        let interval = visualizerVisible || lyricsVisible || waveformRequested || preferences.floatingLyrics ? 0.25 : 1.0
         if interval != progressInterval {
             if let timeToken { player.removeTimeObserver(timeToken) }
             progressInterval = interval
@@ -672,10 +690,12 @@ import AppKit
         } else if !isPlaying, let activity = playbackActivity {
             ProcessInfo.processInfo.endActivity(activity); playbackActivity = nil
         }
-        let enabled = preferences.spectrum && visualizerVisible && isPlaying
-        bb_pcm_enable(pcm, enabled)
+        let wantsSpectrum = preferences.spectrum && visualizerVisible && isPlaying
+        let wantsWaveform = waveformRequested && isPlaying
+        let samplesAudio = wantsSpectrum || wantsWaveform
+        bb_pcm_enable(pcm, samplesAudio)
         let wantsEQ = preferences.equalizer?.enabled == true
-        let needsTap = enabled || wantsEQ
+        let needsTap = samplesAudio || wantsEQ
         audioTapContext?.configure(preferences.equalizer)
         if needsTap { equalizerDetach?.cancel(); equalizerDetach = nil }
         if let item = player.currentItem {
@@ -703,24 +723,54 @@ import AppKit
                 }
             }
         }
-        if enabled && spectrumTimer == nil {
-            spectrumTimer = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in Task { @MainActor in self?.sampleSpectrum() } }
-        } else if !enabled { spectrumTimer?.invalidate(); spectrumTimer = nil; spectrum = Array(repeating: 0, count: 48) }
+        if !wantsSpectrum, spectrum.contains(where: { $0 != 0 }) {
+            spectrum = Array(repeating: 0, count: Self.spectrumBins.count)
+        }
+        if !wantsWaveform, !waveform.isEmpty { waveform = [] }
+        let sampleInterval = wantsSpectrum ? 1.0 / 24 : wantsWaveform ? 1.0 / 16 : 0
+        guard sampleInterval != samplingInterval else { return }
+        spectrumTimer?.invalidate(); spectrumTimer = nil
+        samplingInterval = sampleInterval
+        guard sampleInterval > 0 else {
+            _ = fftReal.withUnsafeMutableBufferPointer { bb_pcm_read(pcm, $0.baseAddress, $0.count) }
+            return
+        }
+        spectrumTimer = Timer.scheduledTimer(withTimeInterval: sampleInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.sampleVisualizers() }
+        }
+        spectrumTimer?.tolerance = sampleInterval / 8
     }
-    private func sampleSpectrum() {
+    private func sampleVisualizers() {
+        guard samplingInterval > 0, seekToken == nil else { return }
         let count = fftReal.withUnsafeMutableBufferPointer { bb_pcm_read(pcm, $0.baseAddress, 1024) }
-        guard count == 1024, let fft else { return }
+        guard count == 1024 else { return }
+        if waveformVisible, preferences.waveformProgress == true {
+            let peaks = fftReal.withUnsafeBufferPointer { Self.waveformPeaks($0, bins: 32) }
+            if waveform != peaks { waveform = peaks }
+        }
+        guard visualizerVisible, preferences.spectrum, let fft else { return }
         vDSP_vmul(fftReal, 1, fftWindow, 1, &fftReal, 1, 1024)
         vDSP_DFT_Execute(fft, fftReal, fftImag, &fftOutReal, &fftOutImag)
         var values = spectrum
-        for band in 0..<48 {
-            let lower = max(1, Int(pow(512, Double(band) / 48))), upper = max(lower + 1, Int(pow(512, Double(band + 1) / 48)))
+        for (band, bins) in Self.spectrumBins.enumerated() {
             var magnitude: Float = 0
-            for bin in lower..<min(512, upper) { magnitude = max(magnitude, hypotf(fftOutReal[bin], fftOutImag[bin]) / 512) }
+            for bin in bins { magnitude = max(magnitude, hypotf(fftOutReal[bin], fftOutImag[bin]) / 512) }
             let target = max(0, min(1, (20 * log10f(max(magnitude, 0.0001)) + 70) / 70))
             values[band] = values[band] * 0.65 + target * 0.35
         }
         spectrum = values
+    }
+    nonisolated static func waveformPeaks(_ samples: UnsafeBufferPointer<Float>, bins: Int) -> [Float] {
+        guard bins > 0, samples.count >= bins else { return [] }
+        return (0..<bins).map { index in
+            let start = samples.count * index / bins
+            let end = samples.count * (index + 1) / bins
+            var peak: Float = 0
+            for sample in samples[start..<end] where sample.isFinite {
+                peak = max(peak, abs(sample))
+            }
+            return min(1, peak)
+        }
     }
     enum RemotePlaybackAction: Sendable { case play, pause, toggle, next, previous, seek(Double) }
     func handleRemoteCommand(_ action: RemotePlaybackAction) {
