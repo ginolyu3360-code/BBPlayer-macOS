@@ -101,6 +101,7 @@ struct SettingsView: View {
         case .lyrics:
             Section("歌词") {
                 LyricFocusPicker()
+                LyricMotionPicker()
                 LyricPresentationSettings(model: model)
                 Toggle("桌面悬浮歌词", isOn: $model.player.preferences.floatingLyrics)
                 Toggle("锁定并点击穿透", isOn: $model.player.preferences.floatingLocked)
@@ -121,6 +122,7 @@ struct SettingsView: View {
                 Toggle("唱片封面", isOn: $disc)
                 Toggle("纯色背景", isOn: $plain)
                 Toggle("流光背景", isOn: $model.player.preferences.fluidBackground).disabled(plain)
+                BackdropMotionPicker().disabled(plain || !model.player.preferences.fluidBackground)
                 Toggle("控制区保持明亮", isOn: $keepVisible)
                 Text("主窗口不可见时停止绘制，已打开的桌面歌词独立更新。").font(.caption).foregroundStyle(.secondary)
             }

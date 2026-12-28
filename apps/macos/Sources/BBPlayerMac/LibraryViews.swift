@@ -65,11 +65,13 @@ struct QueueView: View {
     @Environment(\.playbackColors) private var colors
     @Bindable var model: AppModel
 
+    var followCurrent = false
     @State private var savingQueue = false
     @State private var query = ""
     private struct ScrollRequest: Equatable {
         let query: String
         let revision: Int
+        let activeIndex: Int?
     }
     @State private var locateRevision = 0
     private var filtering: Bool { query.contains { !$0.isWhitespace } }
@@ -128,7 +130,8 @@ struct QueueView: View {
                         }
                     }
                 }
-                .task(id: ScrollRequest(query: query, revision: locateRevision)) {
+                .task(id: ScrollRequest(query: query, revision: locateRevision,
+                                        activeIndex: followCurrent && !filtering ? player.snapshot.index : nil)) {
                     await Task.yield()
                     guard !Task.isCancelled else { return }
                     if filtering {

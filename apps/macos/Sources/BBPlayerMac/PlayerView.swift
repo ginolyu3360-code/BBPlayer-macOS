@@ -536,6 +536,7 @@ struct LyricScrollView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(LyricFocusStyle.key) private var focusStyle = LyricFocusStyle.classic
     @Environment(\.playbackColors) private var focusColors
+    @AppStorage(LyricMotion.key) private var motion = LyricMotion.standard
     @State private var following = true
     private var presentation: LyricPresentation { (model.player.preferences.lyricPresentation ?? LyricPresentation()).normalized }
     private var position: Double { model.player.position + model.player.preferences.lyricOffset }
@@ -616,8 +617,9 @@ struct LyricScrollView: View {
     }
 
     private func scroll(_ proxy: ScrollViewProxy, to index: Int, animated: Bool) {
-        if animated && !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.22)) { proxy.scrollTo(index, anchor: .center) }
+        let duration = motion.duration(reduced: reduceMotion)
+        if animated && duration > 0 {
+            withAnimation(.easeInOut(duration: duration)) { proxy.scrollTo(index, anchor: .center) }
         } else {
             proxy.scrollTo(index, anchor: .center)
         }
@@ -674,7 +676,8 @@ struct LyricScrollView: View {
             }
         }
         .opacity(following ? LyricPresentation.rowOpacity(distance: distance, increasedContrast: contrast == .increased) : 1)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: distance)
+        .offset(x: following && !active && motion == .glide && !reduceMotion ? 6 : 0)
+        .animation(reduceMotion || motion == .instant ? nil : .easeInOut(duration: motion == .glide ? 0.38 : 0.26), value: distance)
         .contentShape(Rectangle())
     }
 
@@ -1066,6 +1069,7 @@ private struct LiveWaveformTrack: View {
 }
 
 private struct PlaybackBackdrop: View {
+    @AppStorage(BackdropMotion.key) private var motion = BackdropMotion.glow
     @Environment(\.playbackColors) private var colors
     let url: URL?
     let animated: Bool
@@ -1103,10 +1107,12 @@ private struct PlaybackBackdrop: View {
                     if animated && !reduceMotion {
                         TimelineView(.animation(minimumInterval: 0.125)) { frame in
                             let phase = frame.date.timeIntervalSinceReferenceDate * 0.24
-                            let center = UnitPoint(x: 0.43 + 0.25 * sin(phase), y: 0.45 + 0.22 * cos(phase * 0.83))
-                            let color = wash?.colors[0] ?? colors.accent
-                            RadialGradient(colors: [color.opacity(strength * 0.49), .clear],
-                                           center: center, startRadius: 0, endRadius: radius * 0.73)
+                            ForEach(0..<(motion == .glow ? 1 : 3), id: \.self) { layer in
+                                let color = wash?.colors[layer] ?? colors.accent
+                                RadialGradient(colors: [color.opacity(strength * (motion == .glow ? 0.49 : 0.43)), .clear],
+                                               center: motion.center(at: phase, layer: layer), startRadius: 0,
+                                               endRadius: radius * (motion == .glow ? 0.73 : 0.56))
+                            }
                         }
                     }
                     LinearGradient(stops: [.init(color: .clear, location: 0),

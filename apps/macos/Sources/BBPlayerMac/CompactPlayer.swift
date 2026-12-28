@@ -47,7 +47,7 @@ import SwiftUI
     private func resize(expanded: Bool) {
         guard let panel else { return }
         let top = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
-        panel.setContentSize(NSSize(width: 360, height: expanded ? 380 : 160))
+        panel.setContentSize(NSSize(width: 360, height: expanded ? 460 : 160))
         panel.setFrameTopLeftPoint(top)
         screenChanged()
     }
@@ -86,7 +86,13 @@ struct CompactPlayerView: View {
         let player = model.player
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 44, height: 44)
+                Button {
+                    model.reopenWindow?()
+                    model.playbackPanel = nil
+                    model.showPlayer = true
+                } label: {
+                    Artwork(url: player.currentTrack?.coverURL, radius: 6).frame(width: 44, height: 44)
+                }.help("打开播放详情").accessibilityLabel("打开播放详情")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentTrack?.title ?? "播放队列为空").font(.headline).lineLimit(1)
                     Text(player.currentTrack?.artist ?? "从主窗口选择歌曲").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -104,33 +110,32 @@ struct CompactPlayerView: View {
                     .foregroundStyle(colors.ink).background(colors.accent, in: Circle())
                 Button { player.next() } label: { ToolIcon(symbol: "forward.end.fill") }.help(player.snapshot.skipHelp(forward: true)).accessibilityLabel("下一首")
                 Spacer()
-                Image(systemName: "speaker.wave.2")
+                Menu {
+                    Button(player.snapshot.shuffled ? "关闭随机播放" : "开启随机播放") { model.togglePlaybackShuffle() }
+                    Button("切换循环模式 · " + model.repeatLabel) { model.cyclePlaybackRepeat() }
+                    Divider()
+                    if player.hasSleepTimer {
+                        Button("取消定时") { player.setSleepTimer(minutes: nil) }
+                    }
+                    Button("播完本首暂停") { player.setPauseAtTrackEnd() }
+                        .disabled(!player.canPauseAtTrackEnd || player.pauseAtTrackEnd)
+                } label: { ToolIcon(symbol: player.hasSleepTimer ? "moon.zzz.fill" : "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("播放选项").help("随机、循环与定时")
+                Button { model.toggleMute() } label: {
+                    Image(systemName: player.preferences.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2").frame(width: 22)
+                }.accessibilityLabel(player.preferences.volume == 0 ? "恢复音量" : "静音")
                 Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 80).accessibilityLabel("音量")
                 Button { expanded.toggle(); setExpanded(expanded) } label: { ToolIcon(symbol: "list.bullet") }
                     .help(expanded ? "收起播放队列" : "展开播放队列").accessibilityLabel(expanded ? "收起播放队列" : "展开播放队列")
             }.buttonStyle(.plain)
             if expanded {
                 Divider()
-                ScrollViewReader { proxy in
-                    MusicScrollView {
-                        LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(player.snapshot.queue.enumerated()), id: \.offset) { index, track in
-                                Button { player.skip(to: index) } label: {
-                                    HStack {
-                                        Image(systemName: index == player.snapshot.index ? "speaker.wave.2" : "music.note").frame(width: 16)
-                                        Text(track.title).lineLimit(1)
-                                        Spacer()
-                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                }.buttonStyle(.plain).padding(.vertical, 3).id(index)
-                            }
-                        }
-                    }
-                    .onAppear { proxy.scrollTo(player.snapshot.index, anchor: .center) }
-                    .onChange(of: player.snapshot.index) { _, index in proxy.scrollTo(index, anchor: .center) }
-                }
+                QueueView(model: model, followCurrent: true)
+                    .environment(\.playbackColors, colors)
             }
         }
-        .padding(13).frame(width: 360, height: expanded ? 380 : 160, alignment: .leading)
+        .padding(13).frame(width: 360, height: expanded ? 460 : 160, alignment: .leading)
         .background(colors.surface)
         .disabled(model.isRestoringLibrary)
     }

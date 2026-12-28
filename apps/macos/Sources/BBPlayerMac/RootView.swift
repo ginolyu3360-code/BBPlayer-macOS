@@ -232,9 +232,16 @@ struct RootView: View {
         .alert("BBPlayer", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("好") { model.message = nil }
         } message: { Text(model.message ?? "") }
+        .background(WindowObserver { [action = openWindow] window in
+            model.reopenWindow = { [weak window] in
+                if let window, window.isVisible || window.isMiniaturized {
+                    if window.isMiniaturized { window.deminiaturize(nil) }
+                    window.makeKeyAndOrderFront(nil)
+                } else { action(id: "main") }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        })
         .onAppear {
-            let action = openWindow
-            model.reopenWindow = { action(id: "main") }
             if model.section == .home && model.homeShelves == nil && !model.busy { model.loadSection() }
         }
         .onChange(of: model.localPlaylists) { _, _ in

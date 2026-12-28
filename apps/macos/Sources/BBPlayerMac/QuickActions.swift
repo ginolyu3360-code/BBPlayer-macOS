@@ -19,8 +19,8 @@ enum SettingsTopic: String, CaseIterable {
         case .audio: "播放与下载音轨 音量 响度 音频诊断 自动播放 启动 恢复 队列 AAC 无损 quality autoplay yinzhi"
         case .shortcuts: "按键 键盘 热键 快捷方式 shortcut hotkey"
         case .equalizer: "EQ 音效 频段 增益 equalizer"
-        case .lyrics: "高亮 聚光 主题色 桌面悬浮歌词 桌面歌词 浮窗 锁定并点击穿透 显示翻译 显示罗马音 字体 字号 颜色 全局歌词偏移 延迟 蓝牙 时间 lyrics geci"
-        case .visuals: "视觉 深色 浅色 主题 暗色 夜间 封面 唱片 纯色背景 流光 控制区保持明亮 实时频谱 波形 进度条 theme dark waiguan"
+        case .lyrics: "歌词切换动画 平滑 舒展 即时 高亮 聚光 主题色 桌面悬浮歌词 桌面歌词 浮窗 锁定并点击穿透 显示翻译 显示罗马音 字体 字号 颜色 全局歌词偏移 延迟 蓝牙 时间 lyrics geci"
+        case .visuals: "视觉 深色 浅色 主题 暗色 夜间 封面 唱片 纯色背景 背景动效 流光 潮汐 环流 控制区保持明亮 实时频谱 波形 进度条 theme dark waiguan"
         case .updates: "检查 版本 启动 update"
         case .downloads: "离线 download"
         case .cache: "临时 容量 上限 清空 预取 下一首 cache huancun"
@@ -210,10 +210,12 @@ struct PlayerAppearanceMenu: View {
     var body: some View {
         Menu {
             LyricFocusPicker()
+            LyricMotionPicker()
             Divider()
             Toggle("唱片封面", isOn: $disc)
             Toggle("纯色背景", isOn: $plain)
             Toggle("流光动画", isOn: $model.player.preferences.fluidBackground).disabled(plain)
+            BackdropMotionPicker().disabled(plain || !model.player.preferences.fluidBackground)
             Toggle("实时频谱", isOn: $model.player.preferences.spectrum)
             Toggle("控制区保持明亮", isOn: $keepVisible)
         } label: { ToolIcon(symbol: "paintpalette") }
