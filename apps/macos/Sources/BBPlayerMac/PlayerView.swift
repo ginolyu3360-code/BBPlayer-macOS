@@ -30,8 +30,11 @@ struct PlayerView: View {
     @AppStorage("danmaku-enabled") private var danmakuEnabled = false
     @Environment(\.playbackColors) private var colors
 
+    @AppStorage("playback-plain-background") private var plain = false
+    @AppStorage("playback-always-show-controls") private var keepVisible = false
+
     private var quiet: Bool {
-        idle && !focused && model.player.isPlaying && !showPlaybackStatus && !voiceOver && contrast == .standard
+        !keepVisible && idle && !focused && model.player.isPlaying && !showPlaybackStatus && !voiceOver && contrast == .standard
     }
 
     private var trackTitle: String { model.player.currentTrack?.title ?? "选择一首歌" }
@@ -41,9 +44,13 @@ struct PlayerView: View {
         GeometryReader { geometry in
             let minimumContentHeight: CGFloat = model.player.errorMessage == nil ? 264 : 290
             ZStack {
-                PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
-                                 animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying,
-                                 immersive: immersive)
+                if plain {
+                    colors.backdrop
+                } else {
+                    PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
+                                     animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying,
+                                     immersive: immersive)
+                }
                 if geometry.size.height < minimumContentHeight {
                     MusicScrollView {
                         detail(size: CGSize(width: geometry.size.width, height: minimumContentHeight))

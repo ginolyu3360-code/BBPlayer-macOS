@@ -8,6 +8,9 @@ struct SettingsView: View {
     @AppStorage(MacUpdates.checkOnLaunchKey) private var checkForUpdatesOnLaunch = true
     @Environment(\.colorScheme) private var scheme
     private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
+    @AppStorage("playback-disc-artwork") private var disc = false
+    @AppStorage("playback-plain-background") private var plain = false
+    @AppStorage("playback-always-show-controls") private var keepVisible = false
     @State private var category = Category.playback
 
     private enum Category: String, CaseIterable {
@@ -16,22 +19,36 @@ struct SettingsView: View {
         case storage = "缓存与下载"
         case account = "账号"
         case data = "同步与备份"
+
+        var topics: [SettingsTopic] {
+            switch self {
+            case .playback: [.audio, .equalizer]
+            case .appearance: [.lyrics, .updates, .visuals]
+            case .storage: [.downloads, .cache]
+            case .account: [.account]
+            case .data: [.sync, .backup]
+            }
+        }
     }
 
     var body: some View {
+        let query = model.settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let topics = query.isEmpty ? category.topics : SettingsTopic.allCases.filter { QuickAction.matches(query, in: $0.rawValue + " " + $0.aliases) }
         VStack(spacing: 0) {
+            MusicSearchField(placeholder: "搜索设置，例如蓝牙、均衡器、缓存", text: $model.settingsQuery)
+                .padding(.horizontal, 20).padding(.top, 12)
             HStack(spacing: 5) {
                 ForEach(Category.allCases, id: \.self) { item in
-                    Button { category = item } label: {
+                    Button { model.settingsQuery = ""; category = item } label: {
                         Text(item.rawValue)
-                            .font(.callout.weight(category == item ? .semibold : .regular))
+                            .font(.callout.weight(query.isEmpty && category == item ? .semibold : .regular))
                             .frame(maxWidth: .infinity, minHeight: 30)
-                            .foregroundStyle(category == item ? colors.accent : .primary)
-                            .background(category == item ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(query.isEmpty && category == item ? colors.accent : .primary)
+                            .background(query.isEmpty && category == item ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(category == item ? .isSelected : [])
+                    .accessibilityAddTraits(query.isEmpty && category == item ? .isSelected : [])
                 }
             }
             .padding(4)
@@ -40,12 +57,19 @@ struct SettingsView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("设置类别")
             Divider()
-            switch category {
-            case .playback: playback
-            case .appearance: appearance
-            case .storage: storage
-            case .account: account
-            case .data: data
+            if !query.isEmpty && topics.isEmpty {
+                ContentUnavailableView("没有匹配的设置", systemImage: "magnifyingglass")
+            } else {
+                Form {
+                    ForEach(topics, id: \.self) { topic in
+                        section(topic)
+                    }
+                }.formStyle(.grouped)
+                .task(id: topics.contains(.cache)) {
+                    if topics.contains(.cache) {
+                        cacheSize = (try? await model.cache.size()) ?? 0
+                    }
+                }
             }
         }
         .frame(width: 680, height: 530)
@@ -56,8 +80,9 @@ struct SettingsView: View {
         .sheet(isPresented: $showAccount) { LoginView(model: model) }
     }
 
-    private var playback: some View {
-        Form {
+    @ViewBuilder private func section(_ topic: SettingsTopic) -> some View {
+        switch topic {
+        case .audio:
             Section("播放") {
                 Picker("播放与下载音轨", selection: Binding(get: { model.player.preferences.audioQuality ?? .aac }, set: { model.player.preferences.audioQuality = $0 })) {
                     ForEach(AudioQuality.allCases, id: \.self) { quality in Text(quality.label).tag(quality) }
@@ -69,12 +94,9 @@ struct SettingsView: View {
                 Toggle("启动后自动播放恢复的队列", isOn: $model.player.preferences.autoplay)
                 Text("默认关闭。关闭主窗口后继续播放，从菜单栏唤回；退出应用停止播放。").font(.caption).foregroundStyle(.secondary)
             }
+        case .equalizer:
             EqualizerSettingsView(model: model)
-        }.formStyle(.grouped)
-    }
-
-    private var appearance: some View {
-        Form {
+        case .lyrics:
             Section("歌词") {
                 LyricPresentationSettings(model: model)
                 Toggle("桌面悬浮歌词", isOn: $model.player.preferences.floatingLyrics)
@@ -83,7 +105,9 @@ struct SettingsView: View {
                 Toggle("显示罗马音", isOn: $model.player.preferences.showRomanization)
                 HStack { Text("全局歌词偏移"); Spacer(); TextField("秒", value: $model.player.preferences.lyricOffset, format: .number.precision(.fractionLength(1))).frame(width: 80); Text("秒") }
             }
+        case .updates:
             Section("更新") { Toggle("打开 BBPlayer 时检查更新", isOn: $checkForUpdatesOnLaunch) }
+        case .visuals:
             Section("视觉") {
                 Picker("外观", selection: $model.player.preferences.appearance) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark") }
                 Toggle("实时音频频谱", isOn: $model.player.preferences.spectrum)
@@ -91,17 +115,17 @@ struct SettingsView: View {
                     get: { model.player.preferences.waveformProgress == true },
                     set: { model.player.preferences.waveformProgress = $0 }
                 ))
-                Toggle("流光背景", isOn: $model.player.preferences.fluidBackground)
+                Toggle("唱片封面", isOn: $disc)
+                Toggle("纯色背景", isOn: $plain)
+                Toggle("流光背景", isOn: $model.player.preferences.fluidBackground).disabled(plain)
+                Toggle("控制区保持明亮", isOn: $keepVisible)
                 Text("主窗口不可见时停止绘制，已打开的桌面歌词独立更新。").font(.caption).foregroundStyle(.secondary)
             }
-        }.formStyle(.grouped)
-    }
-
-    private var storage: some View {
-        Form {
+        case .downloads:
             Section("下载") {
                 Text("离线音频在主窗口的「下载」中管理。").foregroundStyle(.secondary)
             }
+        case .cache:
             Section("临时音频缓存") {
                 Toggle("预取下一首（最多 1 MiB）", isOn: Binding(get: { model.player.preferences.cacheLimit > 0 && model.player.preferences.prefetchNextTrack != false }, set: { model.player.preferences.prefetchNextTrack = $0 }))
                     .disabled(model.player.preferences.cacheLimit == 0)
@@ -110,11 +134,7 @@ struct SettingsView: View {
                 HStack { Text("已用 \(ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))"); Spacer(); Button("清空临时缓存") { Task { do { try await model.cache.clear(); cacheSize = try await model.cache.size() } catch { model.message = error.localizedDescription } } } }
                 Text("离线下载和播放历史保存在各自的资料库中。").font(.caption).foregroundStyle(.secondary)
             }
-        }.formStyle(.grouped).task { cacheSize = (try? await model.cache.size()) ?? 0 }
-    }
-
-    private var account: some View {
-        Form {
+        case .account:
             Section("Bilibili") {
                 LabeledContent("账号", value: model.profile?.name ?? (model.loginRecovery == nil ? "未登录" : model.accountTitle))
                 Button(model.accountActionTitle) { showAccount = true }
@@ -122,13 +142,10 @@ struct SettingsView: View {
             Section("本机数据") {
                 Text("歌单、历史、偏好保存在本机 SQLite；凭据使用 Keychain。可在管理账号中重试保存或恢复登录。不上传统计；设备间同步需单独启用并配对。").font(.callout).foregroundStyle(.secondary)
             }
-        }.formStyle(.grouped)
-    }
-
-    private var data: some View {
-        Form {
+        case .sync:
             LANSyncSettingsView(model: model)
+        case .backup:
             BackupSettingsView(model: model)
-        }.formStyle(.grouped)
+        }
     }
 }

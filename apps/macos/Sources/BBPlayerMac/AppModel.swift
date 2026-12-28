@@ -157,6 +157,7 @@ struct BilibiliCredentialAccess {
     var notice: String?
     var message: String?
     var lyricMessage: String?
+    var settingsQuery = ""
     var showPlayer = false
     var playbackPanel: PlaybackPanel?
     var showLogin = false
@@ -1300,6 +1301,20 @@ extension AppModel {
             return nil
         }
         return name
+    }
+
+    func organizePlaylists(_ ids: Set<String>, action: PlaylistBatchAction) -> Bool {
+        let valid = Set(localPlaylists.filter { $0.kind == "local" }.map(\.id))
+        guard !ids.isEmpty, ids.isSubset(of: valid) else { return false }
+        if case .move(let folderID?) = action, !playlistFolders.contains(where: { $0.id == folderID }) { return false }
+        return updatePlaylistOrganization { organization in
+            switch action {
+            case .pin(true): organization.pinned.formUnion(ids)
+            case .pin(false): organization.pinned.subtract(ids)
+            case .move(let folderID):
+                for id in ids { organization.folderAssignments[id] = folderID }
+            }
+        }
     }
 
     func togglePin(for playlist: Playlist) {

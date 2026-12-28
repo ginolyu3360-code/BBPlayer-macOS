@@ -11,6 +11,10 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
     @State private var sidebarVisible: Bool
+    @Environment(\.openSettings) private var openSettings
+    @State private var showingCommands = false
+    @State private var pendingCommand: QuickAction.Target?
+    @State private var organizing = false
     @State private var immersive = false
     @State private var revealHeader = true
     @State private var pointerAtTop = false
@@ -146,6 +150,11 @@ struct RootView: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showingCommands = true } label: { Image(systemName: "command") }
+                    .keyboardShortcut("k", modifiers: .command)
+                    .help("命令面板 ⌘K").accessibilityLabel("命令面板")
+            }
             ToolbarItem(placement: .navigation) {
                 Button {
                     if !sidebarShown {
@@ -177,6 +186,13 @@ struct RootView: View {
                 _ = try await ArtworkLoader.shared.image(url)
             } catch { /* Artwork remains optional. */ }
         }
+        .sheet(isPresented: $showingCommands, onDismiss: runPendingCommand) {
+            QuickActionPanel(model: model) { command in
+                pendingCommand = command
+                showingCommands = false
+            }
+        }
+        .sheet(isPresented: $organizing) { PlaylistOrganizer(model: model) }
         .preferredColorScheme(model.appearanceScheme)
         .alert(editingFolder == nil ? "新建文件夹" : "重命名文件夹", isPresented: $showFolderEditor) {
             TextField("文件夹名称", text: $folderName)
@@ -456,6 +472,9 @@ struct RootView: View {
                         PlaylistControls(model: model, playlist: playlist, playlistMenu: playlistMenu(playlist))
                     }
                 } else if model.section == .playlists || model.section == .home {
+                    if model.section == .playlists && !model.localPlaylists.isEmpty {
+                        Button { organizing = true } label: { Label("批量整理", systemImage: "checklist") }
+                    }
                     Button { model.showImport = true } label: { Label("导入歌单", systemImage: "square.and.arrow.down") }
                     Button { newTitle = ""; renaming = nil; model.showNewPlaylist = true } label: {
                         ToolIcon(symbol: "plus")
@@ -920,6 +939,7 @@ struct RootView: View {
             .help(immersive ? "退出沉浸模式" : "沉浸模式")
             .accessibilityLabel(immersive ? "退出沉浸模式" : "沉浸模式")
             .keyboardShortcut("i", modifiers: [.command, .shift])
+            PlayerAppearanceMenu(model: model)
             DanmakuControls().fixedSize()
         }
         .overlay { if model.playbackPanel == nil { Text("正在播放").font(.headline) } }
@@ -963,6 +983,29 @@ struct RootView: View {
             case .lyrics: LyricsPanel(model: model)
             }
         }.background(colors.backdrop).onExitCommand { closePanel(item) }
+    }
+
+    private func runPendingCommand() {
+        guard let command = pendingCommand else { return }
+        pendingCommand = nil
+        guard !model.isRestoringLibrary else { return }
+        switch command {
+        case .search: model.showPlayer = false; model.searchFocusRequest += 1
+        case .player: model.playbackPanel = nil; model.showPlayer = true
+        case .queue: model.playbackPanel = .queue
+        case .playback: model.player.toggle()
+        case .previous: model.player.previous()
+        case .next: model.player.next()
+        case .mute: model.toggleMute()
+        case .shuffle: model.togglePlaybackShuffle()
+        case .repeatMode: model.cyclePlaybackRepeat()
+        case .sleep:
+            if model.player.pauseAtTrackEnd { model.player.setSleepTimer(minutes: nil) }
+            else { model.player.setPauseAtTrackEnd() }
+        case .playlist(let playlist): model.playbackPanel = nil; openLocalPlaylist(playlist)
+        case .organize: organizing = true
+        case .settings(let topic): model.settingsQuery = topic.rawValue; openSettings()
+        }
     }
 
     private func togglePanel(_ item: PlaybackPanel) {
