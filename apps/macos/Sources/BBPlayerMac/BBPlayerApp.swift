@@ -45,10 +45,11 @@ import Sparkle
         }
         MenuBarExtra("BBPlayer", systemImage: "music.note") {
             if let model { MenuBarControls(model: model) } else { Text("正在启动…") }
-        }
+        }.menuBarExtraStyle(.window)
     }
     @MainActor private func initialize() async {
         do { let created = try AppModel(); model = created; delegate.model = created; await created.start()
+            DesktopKeys.shared.attach(created)
             if let bvid = QAOptions.value("--qa-play") {
                 created.player.preferences.volume = 0
                 created.player.preferences.floatingLyrics = QAOptions.scene == "lyrics"
@@ -157,6 +158,7 @@ enum PlaybackKeys {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        DesktopKeys.shared.stop()
         if let playbackMonitor { NSEvent.removeMonitor(playbackMonitor) }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -184,17 +186,39 @@ struct MenuBarControls: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Text(model.player.currentTrack?.title ?? "BBPlayer").lineLimit(2)
-        Button(model.player.isPlaybackRequested ? "暂停" : "播放") { model.player.toggle() }
-        Button("上一首") { model.player.previous() }
-        Button("下一首") { model.player.next() }
-        Divider()
-        Toggle("桌面歌词", isOn: Binding(get: { model.player.preferences.floatingLyrics }, set: { model.player.preferences.floatingLyrics = $0; model.updateVisibility() }))
-        Toggle("锁定歌词（点击穿透）", isOn: Binding(get: { model.player.preferences.floatingLocked }, set: { model.player.preferences.floatingLocked = $0; model.updateVisibility() }))
-        Divider()
-        Button("迷你播放器") { model.compactPlayer.toggle() }
-        Button("打开 BBPlayer") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true); model.mainWindowVisible = true; model.updateVisibility() }
-        Button("退出 BBPlayer") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        let player = model.player
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Artwork(url: player.currentTrack?.coverURL, radius: 8, seed: player.currentTrack?.id ?? "", thumbnail: true)
+                    .frame(width: 58, height: 58)
+                VStack(alignment: .leading) {
+                    Text(player.currentTrack?.title ?? "BBPlayer").font(.headline).lineLimit(2)
+                    Text(player.currentTrack?.artist ?? "暂无播放").foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            HStack {
+                Text(MD.time(player.position))
+                Slider(value: Binding(get: { min(player.position, max(1, player.duration)) }, set: { player.seek(to: $0) }),
+                       in: 0...max(1, player.duration)).disabled(player.duration <= 0).accessibilityLabel("播放进度")
+                Text(MD.time(player.duration))
+            }.font(.caption.monospacedDigit())
+            HStack(spacing: 12) {
+                Button { player.previous() } label: { Image(systemName: "backward.fill") }.accessibilityLabel("上一首")
+                Button { player.toggle() } label: { Image(systemName: player.isPlaybackRequested ? "pause.fill" : "play.fill") }
+                    .accessibilityLabel(player.isPlaybackRequested ? "暂停" : "播放")
+                Button { player.next() } label: { Image(systemName: "forward.fill") }.accessibilityLabel("下一首")
+                Spacer()
+                Button { model.toggleMute() } label: { Image(systemName: player.preferences.volume == 0 ? "speaker.slash" : "speaker.wave.2") }
+                Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 90).accessibilityLabel("音量")
+            }.buttonStyle(.plain)
+            Divider()
+            Toggle("桌面歌词", isOn: Binding(get: { model.player.preferences.floatingLyrics }, set: { model.player.preferences.floatingLyrics = $0; model.updateVisibility() }))
+            Toggle("锁定歌词（点击穿透）", isOn: Binding(get: { model.player.preferences.floatingLocked }, set: { model.player.preferences.floatingLocked = $0; model.updateVisibility() }))
+            Divider()
+            Button("迷你播放器") { model.compactPlayer.toggle() }
+            Button("打开 BBPlayer") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true); model.mainWindowVisible = true; model.updateVisibility() }
+            Button("退出 BBPlayer") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        }.padding(16).frame(width: 315).disabled(model.isRestoringLibrary)
     }
 }
 

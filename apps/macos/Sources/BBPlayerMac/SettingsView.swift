@@ -97,6 +97,7 @@ struct SettingsView: View {
                 Text("默认关闭。关闭主窗口后继续播放，从菜单栏唤回；退出应用停止播放。").font(.caption).foregroundStyle(.secondary)
             }
         case .shortcuts:
+            DesktopKeySettings()
             PlaybackBindingSettings(model: model)
         case .equalizer:
             EqualizerSettingsView(model: model)

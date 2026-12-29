@@ -43,8 +43,37 @@ import AppKit
         } catch { errorMessage = error.localizedDescription }
     }
 
+    @ObservationIgnored private var fadeToken: Any?
+    @ObservationIgnored private var fadeGain: Float = 1
+    public private(set) var fadeSeconds = 0.0
+
+    public func setFade(seconds: Double) {
+        guard !hasShutdown, !libraryWritesSuspended, (0...8).contains(seconds) else { return }
+        do { try database.saveState(seconds, key: "track-fade") }
+        catch { errorMessage = error.localizedDescription; return }
+        configureFade(seconds)
+    }
+
+    private func configureFade(_ seconds: Double) {
+        if let fadeToken { player.removeTimeObserver(fadeToken); self.fadeToken = nil }
+        fadeSeconds = seconds
+        updateFade(at: position)
+        guard seconds > 0 else { return }
+        fadeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 1000), queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.hasShutdown, self.seekToken == nil else { return }
+                self.updateFade(at: self.player.currentTime().seconds)
+            }
+        }
+    }
+
+    private func updateFade(at time: Double) {
+        let next = loopRange == nil ? Float(TrackPractice.fadeGain(time: time, duration: duration, seconds: fadeSeconds)) : 1
+        if next != fadeGain { fadeGain = next; player.volume = playbackVolume }
+    }
+
     private var playbackVolume: Float {
-        Float(min(1, max(0, preferences.volume)) * min(1, max(0, practice.volume))) * (preferences.normalization ? normalizationGain : 1)
+        fadeGain * Float(min(1, max(0, preferences.volume)) * min(1, max(0, practice.volume))) * (preferences.normalization ? normalizationGain : 1)
     }
 
     public var canMarkA: Bool { player.currentItem?.status == .readyToPlay }
@@ -63,9 +92,21 @@ import AppKit
     public func markB() {
         guard let pointA, let item = player.currentItem,
               let range = TrackPractice.range(start: pointA, end: position, duration: duration) else { return }
+        startSegment(range, item: item)
+    }
+
+    public func replay(_ segment: SavedSegment) {
+        guard let item = player.currentItem, canMarkA,
+              let range = TrackPractice.range(start: segment.start, end: segment.end, duration: duration) else { return }
+        startSegment(range, item: item)
+    }
+
+    private func startSegment(_ range: Range<Double>, item: AVPlayerItem) {
+        clearLineLoop()
         pauseAtTrackEnd = false
+        pointA = range.lowerBound
         loopRange = range
-        seek(to: pointA)
+        seek(to: range.lowerBound)
         item.forwardPlaybackEndTime = CMTime(seconds: range.upperBound, preferredTimescale: 1000)
         play()
     }
@@ -181,6 +222,7 @@ import AppKit
             position = snapshot.position; duration = currentTrack?.duration ?? 0
         }
         readPractice()
+        configureFade((try? database.state(Double.self, key: "track-fade")) ?? 0)
         player.automaticallyWaitsToMinimizeStalling = false
         observation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
@@ -254,6 +296,7 @@ import AppKit
         if allowAutoplay, preferences.autoplay, currentTrack != nil { play() }
     }
     deinit {
+        if let fadeToken { player.removeTimeObserver(fadeToken) }
         recoveryTimer?.invalidate(); connectivity.cancel()
         for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         for entry in remoteTargets { entry.command.removeTarget(entry.target) }
@@ -294,6 +337,7 @@ import AppKit
         player.seek(to: CMTime(seconds: target, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in if self?.seekToken == seeking { self?.seekToken = nil } }
         }
+        updateFade(at: target)
         position = target; snapshot.position = target; saveCheckpoint(); updateNowPlaying()
     }
     public func jump(_ seconds: Double) { seek(to: position + seconds) }
@@ -467,6 +511,7 @@ import AppKit
         stop(); snapshot = PlaybackSnapshot(); position = 0; duration = 0
         lyrics = LyricDocument(); chapters = []
         practice = TrackPractice()
+        configureFade((try? database.state(Double.self, key: "track-fade")) ?? 0)
         preferences = restored
         libraryWritesSuspended = false
         applyPreferences()
@@ -550,6 +595,7 @@ import AppKit
                     }
                 }
                 normalizationGain = Loudness.gain(measured: source.measuredLoudness, target: source.targetLoudness ?? -14)
+                updateFade(at: position)
                 player.volume = playbackVolume
                 player.replaceCurrentItem(with: item)
                 loadedTrackID = source.track.id; chapters = source.chapters; streamInfo = source.streamInfo
@@ -559,6 +605,7 @@ import AppKit
                 if requestedPosition == nil, track.duration > 600, let saved { snapshot.rate = saved.rate }
                 let requested = requestedPosition ?? (track.duration > 600 ? saved?.position : nil) ?? 0
                 let resume = track.duration > 0 && requested >= track.duration - 0.5 ? 0 : requested
+                updateFade(at: resume)
                 if resume > 0 { seekToken = token; await player.seek(to: CMTime(seconds: resume, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero); position = resume; snapshot.position = resume; if seekToken == token { seekToken = nil } }
                 try Task.checkCancellation(); guard token == generation else { return }
                 statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in

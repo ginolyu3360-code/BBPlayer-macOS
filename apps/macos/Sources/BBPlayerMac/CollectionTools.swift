@@ -104,45 +104,92 @@ struct CoverWall: View {
     @State private var tracks: [Track] = []
     @State private var errorText: String?
     @State private var loading = true
+    @State private var playlist = ""
+    @State private var artist = ""
+    @State private var hovered: String?
+    @AppStorage("wall-tile-width") private var size = 118.0
+
+    nonisolated static func representatives(_ songs: [Track], artist: String) -> [Track] {
+        var seen = Set<URL>()
+        return songs.filter { song in
+            guard artist.isEmpty || song.artist == artist, let url = song.coverURL else { return false }
+            return seen.insert(url).inserted
+        }
+    }
+
     var body: some View {
+        let artists = Set(tracks.map(\.artist).filter { !$0.isEmpty }).sorted()
+        let visible = Self.representatives(tracks, artist: artist)
         VStack {
             HStack {
                 Text("封面墙").font(.title2.bold())
-                Text("每张封面展示一首代表歌曲").foregroundStyle(.secondary)
+                Text("\(visible.count) 张").foregroundStyle(.secondary)
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-            }.padding(14)
+            }
+            HStack {
+                Picker("歌单", selection: $playlist) {
+                    Text("全部歌单与曲库").tag("")
+                    ForEach(model.localPlaylists) { Text($0.title).tag($0.id) }
+                }
+                Picker("歌手", selection: $artist) {
+                    Text("全部歌手").tag("")
+                    ForEach(artists, id: \.self) { Text($0).tag($0) }
+                }
+                Image(systemName: "square.grid.3x3")
+                Slider(value: $size, in: 85...190, step: 1).frame(width: 108).accessibilityLabel("封面大小")
+            }
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 6)], spacing: 6) {
-                    ForEach(tracks) { track in
-                        Button {
-                            model.player.enqueue(track, next: true)
-                            model.notice = model.player.currentTrack?.id == track.id ? "正在播放" : "已设为下一首"
-                            dismiss()
-                        } label: {
-                            Color.clear.aspectRatio(1, contentMode: .fit).overlay {
-                                Artwork(url: track.coverURL, radius: 7)
-                            }.clipped()
-                        }.buttonStyle(.plain).help(track.title + " · 下一首播放").accessibilityLabel("下一首播放" + track.title)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 7)], spacing: 7) {
+                    ForEach(visible) { track in
+                        Color.clear.aspectRatio(1, contentMode: .fit).overlay {
+                            Artwork(url: track.coverURL, radius: 7)
+                        }
+                        .contentShape(Rectangle()).onTapGesture { queue(track) }
+                        .overlay(alignment: .bottom) {
+                            if hovered == track.id {
+                                VStack(spacing: 4) {
+                                    Text(track.title).lineLimit(1).font(.caption)
+                                    HStack(spacing: 14) {
+                                        Button { model.player.setQueue(visible, index: visible.firstIndex(of: track) ?? 0); dismiss() }
+                                            label: { Image(systemName: "play.fill") }.help("播放封面墙")
+                                        Button { queue(track) } label: { Image(systemName: "text.line.first.and.arrowtriangle.forward") }.help("下一首播放")
+                                        Button { model.player.enqueue(track); dismiss() } label: { Image(systemName: "plus") }.help("加入队列")
+                                    }
+                                }.buttonStyle(.plain).foregroundStyle(.white).padding(.vertical, 7)
+                                .frame(maxWidth: .infinity).background(.black.opacity(0.72))
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle()).onHover { over in
+                            if over { hovered = track.id } else if hovered == track.id { hovered = nil }
+                        }
+                        .accessibilityLabel(track.title + " · 下一首播放").accessibilityAction { queue(track) }
                     }
-                }.padding(.horizontal, 12)
+                }
             }.overlay {
                 if loading { ProgressView() }
-                else if tracks.isEmpty { Text(errorText ?? "曲库中暂无封面") }
+                else if visible.isEmpty { Text(errorText ?? "暂无封面") }
             }
-        }.frame(width: 660, height: 456)
-        .task {
-            let db = model.database
+            Text("每张封面展示一首代表歌曲，点击封面设为下一首。").font(.caption).foregroundStyle(.secondary)
+        }.padding(16).frame(width: 690, height: 470)
+        .task(id: playlist) {
+            let db = model.database, selected = playlist
+            loading = true; artist = ""; tracks = []; errorText = nil
             do {
-                tracks = try await Task.detached {
-                    var seen = Set<URL>()
-                    return try db.search("", limit: Int.max).filter { song in
-                        guard let url = song.coverURL else { return false }
-                        return seen.insert(url).inserted
-                    }
+                let result = try await Task.detached {
+                    try selected.isEmpty ? db.search("", limit: Int.max) : db.playlistTracks(playlistID: selected)
                 }.value
-            } catch { errorText = error.localizedDescription }
-            loading = false
+                try Task.checkCancellation()
+                tracks = result
+            } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
+            if !Task.isCancelled { loading = false }
         }
+    }
+
+    private func queue(_ track: Track) {
+        model.player.enqueue(track, next: true)
+        model.notice = model.player.currentTrack?.id == track.id ? "正在播放" : "已设为下一首"
+        dismiss()
     }
 }

@@ -1,3 +1,4 @@
+import ImageIO
 import AVFoundation
 import Foundation
 import GRDB
@@ -56,5 +57,44 @@ extension LibraryDatabase {
     }
     public func localTracks() throws -> [Track] {
         try pool.read { db in try Data.fetchAll(db, sql: "SELECT payload FROM track ORDER BY title").map { try JSONDecoder().decode(Track.self, from: $0) }.filter { $0.source == "local" } }
+    }
+}
+
+extension LibraryDatabase {
+    public func applyLocalChanges(_ changes: [(original: Track, edited: Track)]) throws {
+        guard !changes.isEmpty else { return }
+        let folder = databaseURL.deletingLastPathComponent().appendingPathComponent("migration-backups")
+        try DatabaseSnapshot.create(from: pool, at: folder.appendingPathComponent("pre-local-edit-\(UUID().uuidString).sqlite"))
+        try pool.write { db in
+            for (original, track) in changes {
+                guard original.source == "local", track.source == "local", original.id == track.id,
+                      let data = try Data.fetchOne(db, sql: "SELECT payload FROM track WHERE id=?", arguments: [track.id]),
+                      try JSONDecoder().decode(Track.self, from: data) == original else {
+                    throw APIError.unavailable("曲库记录已变化，请重新检查。")
+                }
+                try db.execute(sql: "UPDATE track SET title=?,artist=?,payload=? WHERE id=?",
+                               arguments: [track.title, track.artist, try JSONEncoder().encode(track), track.id])
+            }
+        }
+    }
+
+    public func localCover(_ url: URL) throws -> URL {
+        let access = LocalAudioAccess(url)
+        defer { withExtendedLifetime(access) {} }
+        guard let image = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(image, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1200,
+                kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary) else { throw APIError.unavailable("无法读取图片") }
+        let folder = databaseURL.deletingLastPathComponent().appendingPathComponent("local-covers")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let output = folder.appendingPathComponent(UUID().uuidString + ".jpg")
+        guard let destination = CGImageDestinationCreateWithURL(output as CFURL, "public.jpeg" as CFString, 1, nil) else {
+            throw APIError.unavailable("无法创建封面")
+        }
+        CGImageDestinationAddImage(destination, small, nil)
+        guard CGImageDestinationFinalize(destination) else { throw APIError.unavailable("无法保存封面") }
+        return output
     }
 }
