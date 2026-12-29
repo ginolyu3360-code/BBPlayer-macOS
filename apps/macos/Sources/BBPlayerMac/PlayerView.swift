@@ -434,6 +434,7 @@ struct LyricsPanel: View {
     @State private var manualText = ""
     @State private var showMatch = false
     @State private var showTiming = false
+    @State private var findingLine = false
     @State private var controlsHovered = false
     @State private var lyricSearchTask: Task<Void, Never>?
 
@@ -459,6 +460,7 @@ struct LyricsPanel: View {
         .onChange(of: model.player.currentTrack?.id) { _, _ in
             lyricSearchTask?.cancel()
             showMatch = false
+            findingLine = false
             showTiming = false
         }
     }
@@ -470,6 +472,16 @@ struct LyricsPanel: View {
                     .buttonStyle(MDButtonStyle(prominent: true))
             } else {
                 Button("匹配歌词", action: beginMatch)
+                if !model.player.lyrics.lines.isEmpty {
+                    Button { findingLine = true } label: { ToolIcon(symbol: "magnifyingglass") }
+                        .help("查找本首歌词").accessibilityLabel("查找本首歌词")
+                        .popover(isPresented: $findingLine) {
+                            LyricFinder(lines: model.player.lyrics.lines) { line in
+                                findingLine = false
+                                model.player.seek(to: max(0, line.start - model.player.lyrics.offset - model.player.preferences.lyricOffset))
+                            }
+                        }
+                }
             }
             Spacer(minLength: 0)
             HStack(spacing: 0) {

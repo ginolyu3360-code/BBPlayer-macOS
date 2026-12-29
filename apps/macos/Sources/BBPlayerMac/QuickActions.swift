@@ -33,6 +33,7 @@ enum SettingsTopic: String, CaseIterable {
 
 struct QuickAction: Identifiable {
     enum Target {
+        case queueTrack(QueueRow)
         case search, queue, player, playback, next, previous, mute, shuffle, repeatMode, sleep
         case insights, organize, settings(SettingsTopic), playlist(Playlist)
     }
@@ -42,6 +43,7 @@ struct QuickAction: Identifiable {
     let target: Target
     var id: String {
         switch target {
+        case .queueTrack(let row): return "queue-row-\(row.index)"
         case .playlist(let playlist): return "playlist-" + playlist.id
         case .mute: return "mute"
         case .playback: return "playback"
@@ -61,8 +63,30 @@ struct QuickAction: Identifiable {
         query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains(String($0)) }
     }
 
+    var transient: Bool {
+        if case .queueTrack = target { return true }
+        return false
+    }
+
+    static func queueTerm(_ query: String) -> String? {
+        let parts = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.count == 2, ["队列", "queue"].contains(parts[0].lowercased()),
+              parts[1].contains(where: { !$0.isWhitespace }) else { return nil }
+        return String(parts[1])
+    }
+
+    static func queueResults(_ query: String, queue: [Track]) -> [QuickAction]? {
+        guard let term = queueTerm(query) else { return nil }
+        return QueueRow.rows(queue, matching: term).map { row in
+            let track = row.track
+            let detail = track.artist.isEmpty ? track.title : track.title + " · " + track.artist
+            return QuickAction("\(row.index + 1)  \(detail)", "play.fill", "", .queueTrack(row))
+        }
+    }
+
     @MainActor static func results(_ query: String, model: AppModel, history: ActionHistory = ActionHistory()) -> [QuickAction] {
         let player = model.player
+        if let matches = queueResults(query, queue: player.snapshot.queue) { return matches }
         var actions = [
             QuickAction("搜索歌曲", "magnifyingglass", "查找 search", .search),
             QuickAction("智能歌单与听歌洞察", "chart.bar", "历史 统计 反复听 常听排行 近期没听", .insights),
@@ -115,8 +139,22 @@ struct QuickActionPanel: View {
     }
 
     private func run(_ action: QuickAction) {
-        update { $0.record(action.id) }
+        if !action.transient { update { $0.record(action.id) } }
         select(action.target)
+    }
+
+    private func pinButton(_ action: QuickAction, history: ActionHistory) -> some View {
+        let pinned = history.pins.contains(action.id)
+        return Button {
+            update { $0.togglePin(action.id) }
+            index = 0
+            focused = true
+        } label: {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(pinned ? "取消固定" : "固定命令")
+            .accessibilityLabel((pinned ? "取消固定" : "固定") + action.title)
     }
 
     @FocusState private var focused: Bool
@@ -128,7 +166,7 @@ struct QuickActionPanel: View {
         VStack(spacing: 0) {
             HStack {
                 Image(systemName: "command").foregroundStyle(.secondary)
-                TextField("搜索命令、歌单或设置", text: $query)
+                TextField("搜索命令、歌单，或输入「队列 关键词」", text: $query)
                     .textFieldStyle(.plain).font(.title3).focused($focused)
                     .onSubmit { if actions.indices.contains(index) { run(actions[index]) } }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -150,17 +188,9 @@ struct QuickActionPanel: View {
                                         if offset == index { Image(systemName: "return") }
                                     }.padding(9).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
-                                let pinned = history.pins.contains(action.id)
-                                Button {
-                                    update { $0.togglePin(action.id) }
-                                    index = 0
-                                    focused = true
-                                } label: {
-                                    Image(systemName: pinned ? "pin.fill" : "pin")
-                                        .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
-                                        .frame(width: 28, height: 28).contentShape(Rectangle())
-                                }.buttonStyle(.plain).help(pinned ? "取消固定" : "固定命令")
-                                    .accessibilityLabel((pinned ? "取消固定" : "固定") + action.title)
+                                if !action.transient {
+                                    pinButton(action, history: history)
+                                }
                             }
                             .padding(.trailing, 5)
                             .background(offset == index ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
@@ -168,7 +198,12 @@ struct QuickActionPanel: View {
                         }
                     }.padding(8)
                 }
-                .overlay { if actions.isEmpty { ContentUnavailableView("没有匹配的操作", systemImage: "magnifyingglass") } }
+                .overlay {
+                    if actions.isEmpty {
+                        ContentUnavailableView(QuickAction.queueTerm(query) == nil ? "没有匹配的操作" : "队列中没有匹配的歌曲",
+                                               systemImage: "magnifyingglass")
+                    }
+                }
                 .onChange(of: query) { _, _ in index = 0; if let first = actions.first { proxy.scrollTo(first.id, anchor: .top) } }
                 .onChange(of: index) { _, value in if actions.indices.contains(value) { proxy.scrollTo(actions[value].id) } }
             }

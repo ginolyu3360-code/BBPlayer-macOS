@@ -8,7 +8,7 @@ enum HomeSection: String, CaseIterable, Codable, Identifiable {
         case .current: "当前播放"
         case .resume: "继续收听"
         case .recent: "最近播放"
-        case .playlists: "常听与我的歌单"
+        case .playlists: "歌单"
         case .likes: "最近收藏"
         case .discovery: "随机发现"
         case .additions: "最近添加"
@@ -20,15 +20,23 @@ struct HomeLayout: Codable {
     static let key = "music-home-layout-v1"
     var order = HomeSection.allCases
     var hidden = Set<HomeSection>()
+    var playlistSource: HomePlaylistSource?
 
     init() {}
     init(data: Data) {
         guard let saved = try? JSONDecoder().decode(Self.self, from: data) else { return }
         var seen = Set<HomeSection>()
         order = (saved.order + HomeSection.allCases).filter { seen.insert($0).inserted }
+        playlistSource = saved.playlistSource
         hidden = saved.hidden.count == order.count ? [] : saved.hidden
     }
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
+}
+
+enum HomePlaylistSource: String, Codable, CaseIterable {
+    case automatic = "优先常听"
+    case pinned = "仅置顶"
+    case all = "全部歌单"
 }
 
 enum GridDensity: String, CaseIterable {
@@ -76,13 +84,19 @@ struct HomeLayoutEditor: View {
                     }.padding(.vertical, 5).buttonStyle(.borderless)
                 }.onMove { layout.order.move(fromOffsets: $0, toOffset: $1) }
             }
+            Picker("首页歌单", selection: Binding(
+                get: { layout.playlistSource ?? .automatic },
+                set: { layout.playlistSource = $0 }
+            )) {
+                ForEach(HomePlaylistSource.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).disabled(layout.hidden.contains(.playlists))
             HStack {
                 Button("恢复默认") { layout = HomeLayout() }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存布局") { data = layout.data; dismiss() }.keyboardShortcut(.defaultAction)
             }
-        }.padding(20).frame(width: 430, height: 420)
+        }.padding(20).frame(width: 430, height: 470)
         .onAppear { layout = HomeLayout(data: data) }
     }
 

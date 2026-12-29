@@ -17,6 +17,8 @@ struct RootView: View {
     @State private var organizing = false
     @AppStorage(HomeLayout.key) private var homeLayoutData = Data()
     @AppStorage(GridDensity.key) private var gridDensity = GridDensity.medium
+    @State private var gridQuery = ""
+    @AppStorage("playlist-grid-order") private var gridOrder = PlaylistGridOrder.original
     @State private var editingHome = false
     @State private var showMix = false
     @State private var immersive = false
@@ -561,7 +563,7 @@ struct RootView: View {
                 if model.libraryPlaylists.isEmpty {
                     ContentUnavailableView("还没有歌单", systemImage: "music.note.list", description: Text("新建歌单或导入已有歌单。"))
                 } else {
-                    MusicScrollView { playlistGrid(model.libraryPlaylists).padding(20) }
+                    playlistBrowser
                 }
             } else if !model.playlists.isEmpty && model.openedPlaylist == nil {
                 MusicScrollView { playlistGrid(model.playlists).padding(20); moreButton }
@@ -581,6 +583,27 @@ struct RootView: View {
                 VStack { emptyContent; moreButton }
             } else {
                 tracks
+            }
+        }
+    }
+
+    private var playlistBrowser: some View {
+        let lists = gridOrder.results(model.libraryPlaylists, matching: gridQuery)
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                MusicSearchField(placeholder: "筛选歌单标题或简介", text: $gridQuery)
+                Text("\(lists.count) 个").monospacedDigit().foregroundStyle(.secondary)
+                Picker("排序", selection: $gridOrder) {
+                    ForEach(PlaylistGridOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.frame(width: 158)
+            }.padding(.horizontal, 20)
+            if lists.isEmpty {
+                ContentUnavailableView {
+                    Label("没有匹配的歌单", systemImage: "magnifyingglass")
+                } actions: { Button("清除筛选") { gridQuery = "" } }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                MusicScrollView { playlistGrid(lists).padding(20) }
             }
         }
     }
@@ -629,7 +652,21 @@ struct RootView: View {
                 shelf("最近播放", tracks: model.tracks, width: width, history: true)
             }
         case .playlists:
-            if !frequent.isEmpty {
+            let source = layout.playlistSource ?? .automatic
+            if source == .pinned {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("置顶歌单").font(.title3.bold())
+                        Spacer()
+                        Button("全部歌单") { navigate(.playlists) }.buttonStyle(.borderless)
+                    }
+                    if model.pinnedPlaylists.isEmpty {
+                        Text("在歌单上点击右键，选择「置顶歌单」即可在这里显示。").foregroundStyle(.secondary)
+                    } else {
+                        playlistGrid(model.pinnedPlaylists)
+                    }
+                }
+            } else if source == .automatic && !frequent.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("常听歌单").font(.title3.bold())
@@ -642,7 +679,7 @@ struct RootView: View {
                     playlistGrid(frequent)
                 }
             }
-            if frequent.isEmpty && !model.libraryPlaylists.isEmpty {
+            if (source == .all || (source == .automatic && frequent.isEmpty)) && !model.libraryPlaylists.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("我的歌单").font(.title3.bold())
                     playlistGrid(model.libraryPlaylists)
@@ -1054,6 +1091,13 @@ struct RootView: View {
         case .search: model.showPlayer = false; model.searchFocusRequest += 1
         case .player: model.playbackPanel = nil; model.showPlayer = true
         case .queue: model.playbackPanel = .queue
+        case .queueTrack(let row):
+            let queue = model.player.snapshot.queue
+            guard queue.indices.contains(row.index), queue[row.index].id == row.track.id else {
+                model.message = "队列已变化，请重新选择。"
+                return
+            }
+            model.player.skip(to: row.index)
         case .playback: model.player.toggle()
         case .previous: model.player.previous()
         case .next: model.player.next()
