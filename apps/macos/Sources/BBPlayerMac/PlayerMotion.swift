@@ -6,6 +6,13 @@ enum LyricMotion: String, CaseIterable {
     case instant = "即时"
 
     static let key = "lyric-line-motion"
+    func followDuration(from old: Int?, to index: Int, interval: Double?, rate: Double, reduced: Bool) -> Double {
+        guard let old, index == old + 1 else { return 0 }
+        let normal = duration(reduced: reduced)
+        guard let interval, rate > 0 else { return normal }
+        return min(normal, max(0, interval / rate * 0.5))
+    }
+
     func duration(reduced: Bool) -> Double {
         guard !reduced else { return 0 }
         switch self {

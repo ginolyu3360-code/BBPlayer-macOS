@@ -69,9 +69,9 @@ struct RootView: View {
     @State private var renaming: Playlist?
     @State private var deleting: Playlist?
 
-    init(model: AppModel, sidebarVisible: Bool = true) {
+    init(model: AppModel, sidebarVisible: Bool? = nil) {
         self.model = model
-        _sidebarVisible = State(initialValue: sidebarVisible)
+        _sidebarVisible = State(initialValue: sidebarVisible ?? (UserDefaults.standard.object(forKey: "main-sidebar-visible") as? Bool ?? true))
     }
 
     var body: some View {
@@ -263,6 +263,9 @@ struct RootView: View {
         })
         .onAppear {
             if model.section == .home && model.homeShelves == nil && !model.busy { model.loadSection() }
+        }
+        .onChange(of: sidebarVisible) { _, shown in
+            UserDefaults.standard.set(shown, forKey: "main-sidebar-visible")
         }
         .onChange(of: model.localPlaylists) { _, _ in
             if model.section == .home && model.homePlaylistSnapshot != model.localPlaylists && !model.busy && !model.isRestoringLibrary { model.loadSection() }
@@ -863,7 +866,7 @@ struct RootView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                        HomeTrackCard(track: track, width: size, current: model.player.currentTrack?.id == track.id) {
+                        HomeTrackCard(model: model, track: track, width: size, current: model.player.currentTrack?.id == track.id) {
                             guard !model.isRestoringLibrary else { return }
                             model.player.setQueue(tracks, index: index)
                         }
@@ -951,6 +954,7 @@ struct RootView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).id(playlist.id)
+                .playlistTrackDrop(model: model, playlist: playlist)
                 .contextMenu { if playlist.kind == "local" { playlistActions(playlist) } }
             }
         }
@@ -1219,6 +1223,7 @@ struct RootView: View {
 }
 
 private struct HomeTrackCard: View {
+    let model: AppModel
     let track: Track
     let width: CGFloat
     let current: Bool
@@ -1228,24 +1233,30 @@ private struct HomeTrackCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button(action: play) {
-            VStack(alignment: .leading, spacing: 5) {
-                Artwork(url: track.coverURL, radius: 12, seed: track.id).frame(width: width, height: width)
-                    .scaleEffect(hovered && !reduceMotion ? 1.04 : 1)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(alignment: .bottomTrailing) {
-                        if hovered || current {
-                            Image(systemName: hovered ? "play.fill" : "waveform")
-                                .font(.callout.bold()).foregroundStyle(.white)
-                                .frame(width: 32, height: 32).background(.black.opacity(0.62), in: Circle())
-                                .padding(8).transition(.opacity)
-                        }
+        VStack(alignment: .leading, spacing: 5) {
+            Artwork(url: track.coverURL, radius: 12, seed: track.id).frame(width: width, height: width)
+                .scaleEffect(hovered && !reduceMotion ? 1.04 : 1)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .bottomTrailing) {
+                    if hovered || current {
+                        Image(systemName: hovered ? "play.fill" : "waveform")
+                            .font(.callout.bold()).foregroundStyle(.white)
+                            .frame(width: 32, height: 32).background(.black.opacity(0.62), in: Circle())
+                            .padding(8).transition(.opacity)
                     }
-                Text(track.title).font(.body.weight(.medium)).lineLimit(1)
-                    .foregroundStyle(current ? colors.accent : Color.primary)
-                Text(track.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }.frame(width: width, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { hovered = $0 }
+                }
+            Text(track.title).font(.body.weight(.medium)).lineLimit(1)
+                .foregroundStyle(current ? colors.accent : Color.primary)
+            Text(track.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        }.frame(width: width, alignment: .leading).contentShape(Rectangle())
+            .onDrag { playlistTrackProvider(model.beginPlaylistTrackDrag(track, additional: [])) }
+            .onTapGesture(perform: play)
+            .focusable()
+            .onKeyPress(.return) { play(); return .handled }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { play() }
+            .onHover { hovered = $0 }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: hovered)
             .help(track.title).accessibilityLabel("播放 " + track.title + " " + track.artist)
     }

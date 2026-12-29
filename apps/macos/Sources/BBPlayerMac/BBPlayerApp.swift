@@ -136,7 +136,13 @@ enum PlaybackKeys {
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    weak var mainWindow: NSWindow? { didSet { mainWindow?.delegate = self } }
+    weak var mainWindow: NSWindow? {
+        didSet {
+            guard let mainWindow, mainWindow !== oldValue else { return }
+            mainWindow.delegate = self
+            mainWindow.setFrameAutosaveName("BBPlayer.Main")
+        }
+    }
     var model: AppModel?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     let updates = MacUpdates()

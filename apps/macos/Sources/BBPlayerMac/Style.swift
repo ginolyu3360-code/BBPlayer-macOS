@@ -26,6 +26,10 @@ actor ArtworkLoader {
         let key = url as NSURL
         return thumbnails.object(forKey: key) ?? cache.object(forKey: key)
     }
+    nonisolated func cachedImage(_ url: URL, thumbnail: Bool) -> NSImage? {
+        thumbnail ? cachedThumbnail(url) : cache.object(forKey: url as NSURL)
+    }
+
     private var requests: [URL: Task<Data?, Error>] = [:]
 
     init() {
@@ -72,11 +76,16 @@ struct Artwork: View {
     var radius: CGFloat = 12
     var seed: String? = nil
     var thumbnail = false
-    @State private var loaded: (url: URL, image: NSImage)?
+    private struct Request: Equatable {
+        let url: URL?
+        let thumbnail: Bool
+    }
+    private var request: Request { Request(url: url, thumbnail: thumbnail) }
+    @State private var loaded: (request: Request, image: NSImage)?
     private var image: NSImage? {
         guard let url else { return nil }
-        if loaded?.url == url { return loaded?.image }
-        return thumbnail ? ArtworkLoader.shared.cachedThumbnail(url) : nil
+        if loaded?.request == request { return loaded?.image }
+        return ArtworkLoader.shared.cachedImage(url, thumbnail: thumbnail)
     }
     @Environment(\.playbackColors) private var colors
     var body: some View {
@@ -98,15 +107,16 @@ struct Artwork: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .contentShape(Rectangle())
-            .task(id: url) {
+            .task(id: request) {
+                guard loaded?.request != request else { return }
                 loaded = nil
                 guard let url else { return }
-                if thumbnail, let hit = ArtworkLoader.shared.cachedThumbnail(url) {
-                    loaded = (url, hit)
+                if let hit = ArtworkLoader.shared.cachedImage(url, thumbnail: thumbnail) {
+                    loaded = (request, hit)
                     return
                 }
                 let loaded = try? await ArtworkLoader.shared.image(url, thumbnail: thumbnail)
-                if !Task.isCancelled, let loaded { self.loaded = (url, loaded) }
+                if !Task.isCancelled, let loaded { self.loaded = (request, loaded) }
             }
     }
 }

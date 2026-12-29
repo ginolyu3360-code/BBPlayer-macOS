@@ -152,6 +152,9 @@ struct PlayerView: View {
             RecordArtwork(url: model.player.currentTrack?.coverURL, seed: model.player.currentTrack?.id, disc: disc,
                           spinning: disc && model.mainWindowVisible && model.player.isPlaying && !reduceMotion)
                 .frame(width: side, height: side)
+                .id(model.player.currentTrack?.id)
+                .transition(.opacity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: model.player.currentTrack?.id)
                 .shadow(color: .black.opacity(colors.dark ? 0.34 : 0.18),
                         radius: min(side * 0.07, 25), y: min(side * 0.037, 15))
         }
@@ -628,8 +631,12 @@ struct LyricScrollView: View {
                     }
                 }
             }
-            .onChange(of: activeIndex, initial: true) { _, value in
-                if following, let value { scroll(proxy, to: value, animated: true) }
+            .onChange(of: activeIndex, initial: true) { old, value in
+                guard following, let value, lines.indices.contains(value) else { return }
+                let interval = lines.indices.contains(value + 1) ? lines[value + 1].start - lines[value].start : nil
+                let duration = motion.followDuration(from: old, to: value, interval: interval,
+                                                     rate: Double(player.snapshot.rate), reduced: reduceMotion)
+                scroll(proxy, to: value, animated: true, duration: duration)
             }
             .onChange(of: model.player.currentTrack?.id) { _, _ in
                 following = true
@@ -649,8 +656,8 @@ struct LyricScrollView: View {
         }
     }
 
-    private func scroll(_ proxy: ScrollViewProxy, to index: Int, animated: Bool) {
-        let duration = motion.duration(reduced: reduceMotion)
+    private func scroll(_ proxy: ScrollViewProxy, to index: Int, animated: Bool, duration override: Double? = nil) {
+        let duration = override ?? motion.duration(reduced: reduceMotion)
         if animated && duration > 0 {
             withAnimation(.easeInOut(duration: duration)) { proxy.scrollTo(index, anchor: .center) }
         } else {
@@ -711,8 +718,7 @@ struct LyricScrollView: View {
             }
         }
         .opacity(following ? LyricPresentation.rowOpacity(distance: distance, increasedContrast: contrast == .increased) : 1)
-        .offset(x: following && !active && motion == .glide && !reduceMotion ? 6 : 0)
-        .animation(reduceMotion || motion == .instant ? nil : .easeInOut(duration: motion == .glide ? 0.38 : 0.26), value: distance)
+        .animation(reduceMotion || motion == .instant ? nil : .easeInOut(duration: motion == .glide ? 0.24 : 0.16), value: distance)
         .contentShape(Rectangle())
     }
 
@@ -1203,6 +1209,10 @@ private struct PlaybackBackdrop: View {
                                            .init(color: colors.backdrop.opacity(0.12), location: 0.54),
                                            .init(color: colors.backdrop.opacity(dark ? 0.53 : 0.45), location: 1)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if immersive && geometry.size.width >= 660 && geometry.size.height >= 350 {
+                        LinearGradient(colors: [.clear, colors.backdrop.opacity(dark ? 0.30 : 0.24)],
+                                       startPoint: UnitPoint(x: 0.35, y: 0.5), endPoint: .trailing)
+                    }
                 }
             }.clipped()
         }

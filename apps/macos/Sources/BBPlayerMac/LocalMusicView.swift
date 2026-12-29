@@ -33,18 +33,18 @@ struct LocalMusicView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack {
-                    Text("\(tracks.count) 首").foregroundStyle(.secondary)
+                    Text("\(filtered.count) 首").monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
                     Button("批量维护") { maintaining = true }
                     Button("曲库检查") { reviewing = true }
                     MusicSearchField(placeholder: "筛选本地歌曲", text: $query).frame(maxWidth: 210)
                     Button(action: { model.chooseLocalAudio() }) { Label("添加", systemImage: "plus") }
                         .buttonStyle(MDButtonStyle(prominent: true))
-                }.padding(.horizontal, 20)
+                }.buttonStyle(MDButtonStyle()).padding(.horizontal, 20)
                 if filtered.isEmpty {
                     ContentUnavailableView {
                         Label("未找到匹配项", systemImage: "magnifyingglass")
-                    } actions: { Button("清除筛选") { query = "" } }
+                    } actions: { Button("清除筛选") { query = "" }.buttonStyle(MDButtonStyle()) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     SelectableTrackList(model: model, tracks: filtered, selectionScope: query, play: { track in

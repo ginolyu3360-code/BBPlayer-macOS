@@ -1258,7 +1258,7 @@ struct PlaylistFilterMenu: View {
 
 private let playlistTrackDragType = UTType(exportedAs: "com.bbplayer.macos.playlist-track", conformingTo: .data)
 
-private func playlistTrackProvider(_ id: UUID) -> NSItemProvider {
+func playlistTrackProvider(_ id: UUID) -> NSItemProvider {
     let provider = NSItemProvider()
     let data = Data(id.uuidString.utf8)
     provider.registerDataRepresentation(forTypeIdentifier: playlistTrackDragType.identifier, visibility: .ownProcess) { completion in
@@ -1300,12 +1300,55 @@ private struct PlaylistSidebarDrop: ViewModifier {
                             .allowsHitTesting(false)
                     }
                 }
-                .onDrop(of: [playlistTrackDragType], isTargeted: $targeted) { providers in
-                    guard model.canDropPlaylistTrack(on: playlist) else { return false }
-                    return receivePlaylistTrack(providers) { model.addDraggedTracks($0, to: playlist) }
+                .overlay {
+                    PlaylistDropTarget(model: model, playlist: playlist, targeted: $targeted)
                 }
         } else {
             content
+        }
+    }
+}
+
+private struct PlaylistDropTarget: NSViewRepresentable {
+    let model: AppModel
+    let playlist: Playlist
+    @Binding var targeted: Bool
+
+    func makeNSView(context: Context) -> Target {
+        let view = Target()
+        view.registerForDraggedTypes([Target.type])
+        return view
+    }
+
+    func updateNSView(_ view: Target, context: Context) {
+        view.accepts = { model.canDropPlaylistTrack(on: playlist) }
+        view.highlight = { targeted = $0 }
+        view.receive = { model.addDraggedTracks($0, to: playlist) }
+    }
+
+    final class Target: NSView {
+        static let type = NSPasteboard.PasteboardType(playlistTrackDragType.identifier)
+        var accepts: () -> Bool = { false }
+        var highlight: (Bool) -> Void = { _ in }
+        var receive: (UUID) -> Void = { _ in }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            guard sender.draggingSource != nil, accepts() else { return [] }
+            highlight(true)
+            return .copy
+        }
+
+        override func draggingExited(_ sender: NSDraggingInfo?) { highlight(false) }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            defer { highlight(false) }
+            guard sender.draggingSource != nil, accepts(),
+                  let data = sender.draggingPasteboard.data(forType: Self.type), data.count == 36,
+                  let id = UUID(uuidString: String(decoding: data, as: UTF8.self)) else { return false }
+            receive(id)
+            return true
         }
     }
 }
