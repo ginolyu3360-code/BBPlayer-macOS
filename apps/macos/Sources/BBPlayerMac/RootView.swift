@@ -16,6 +16,7 @@ struct RootView: View {
     @State private var showingCommands = false
     @State private var optionsOpen = false
     @State private var wallOpen = false
+    @State private var galleryOpen = false
     @State private var practiceOpen = false
     @State private var pendingCommand: QuickAction.Target?
     @State private var organizing = false
@@ -211,6 +212,7 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $optionsOpen) { ShortcutOptions(model: model) }
+        .sheet(isPresented: $galleryOpen) { QueueGallery(model: model) }
         .sheet(isPresented: $wallOpen) { CoverWall(model: model) }
         .sheet(isPresented: $editingHome) { HomeLayoutEditor(data: $homeLayoutData) }
         .sheet(isPresented: $showMix) { ListeningMix(model: model) }
@@ -1152,6 +1154,7 @@ struct RootView: View {
         case .queue: model.playbackPanel = .queue
         case .options: optionsOpen = true
         case .wall: wallOpen = true
+        case .gallery: galleryOpen = true
         case .recipe(let recipe): runSequence(recipe.input)
         case .sequence(let input): runSequence(input)
         case .parameter(let parameter):

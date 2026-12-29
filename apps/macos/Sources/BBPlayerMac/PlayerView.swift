@@ -301,8 +301,8 @@ struct PlayerView: View {
     }
 }
 
-private extension NativePlaybackEngine {
-    var sleepDescription: String {
+extension NativePlaybackEngine {
+    fileprivate var sleepDescription: String {
         if pauseAtTrackEnd { return "播完本首暂停" }
         return hasSleepTimer ? "已开启睡眠定时" : "睡眠定时"
     }
@@ -440,6 +440,7 @@ struct LyricsPanel: View {
     @State private var showMatch = false
     @State private var showTiming = false
     @State private var findingLine = false
+    @State private var lyricJump = 0
     @State private var controlsHovered = false
     @State private var lyricSearchTask: Task<Void, Never>?
 
@@ -457,7 +458,7 @@ struct LyricsPanel: View {
                     lyricActions
                 }
             } else {
-                LyricScrollView(model: model, spacious: spacious, immersive: immersive)
+                LyricScrollView(model: model, spacious: spacious, immersive: immersive, jump: lyricJump)
                 lyricActions
             }
         }
@@ -483,6 +484,7 @@ struct LyricsPanel: View {
                         .popover(isPresented: $findingLine) {
                             LyricFinder(lines: model.player.lyrics.lines) { line in
                                 findingLine = false
+                                lyricJump += 1
                                 model.player.seek(to: max(0, line.start - model.player.lyrics.offset - model.player.preferences.lyricOffset))
                             }
                         }
@@ -551,6 +553,7 @@ struct LyricScrollView: View {
     @Bindable var model: AppModel
     var spacious = false
     var immersive = false
+    var jump = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(LyricFocusStyle.key) private var focusStyle = LyricFocusStyle.classic
@@ -630,6 +633,10 @@ struct LyricScrollView: View {
                         .mask { lyricMask }
                     }
                 }
+            }
+            .onChange(of: jump) {
+                following = true
+                if let activeIndex { scroll(proxy, to: activeIndex, animated: false) }
             }
             .onChange(of: activeIndex, initial: true) { old, value in
                 guard following, let value, lines.indices.contains(value) else { return }

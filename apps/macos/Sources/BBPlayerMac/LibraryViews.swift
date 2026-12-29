@@ -12,16 +12,20 @@ struct QueueRow: Identifiable {
     let index: Int
     let track: Track
 
+    static func matches(_ track: Track, terms: [String]) -> Bool {
+        terms.allSatisfy({ term in
+            track.title.localizedStandardContains(term) || track.artist.localizedStandardContains(term)
+                || track.bvid.localizedStandardContains(term)
+        })
+    }
+
     static func rows(_ queue: [Track], matching query: String = "") -> [QueueRow] {
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         var seen: [String: Int] = [:]
         return queue.enumerated().compactMap { index, track in
             let occurrence = seen[track.id, default: 0]
             seen[track.id] = occurrence + 1
-            guard terms.allSatisfy({ term in
-                track.title.localizedStandardContains(term) || track.artist.localizedStandardContains(term)
-                    || track.bvid.localizedStandardContains(term)
-            }) else { return nil }
+            guard matches(track, terms: terms) else { return nil }
             return QueueRow(id: ID(source: track.id, occurrence: occurrence), index: index, track: track)
         }
     }
@@ -67,6 +71,7 @@ struct QueueView: View {
 
     var followCurrent = false
     @State private var savingQueue = false
+    @State private var showingGallery = false
     @State private var selecting = false
     @State private var selected = IndexSet()
     @State private var duplicates = IndexSet()
@@ -123,6 +128,13 @@ struct QueueView: View {
                     Text(filtering ? "匹配 \(rows.count) / \(queue.count) 首" : "当前 \(player.snapshot.index + 1) / \(queue.count) 首")
                         .monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
+                    if !followCurrent && !selecting {
+                        Button { showingGallery = true } label: {
+                            Image(systemName: "square.grid.2x2").frame(width: 24, height: 22)
+                        }
+                        .buttonStyle(.borderless).accessibilityLabel("队列拼贴").help("队列拼贴")
+                        .sheet(isPresented: $showingGallery) { QueueGallery(model: model, query: query) }
+                    }
                     Button {
                         savingQueue = true
                     } label: {

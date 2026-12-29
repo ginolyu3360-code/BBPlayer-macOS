@@ -34,7 +34,7 @@ enum SettingsTopic: String, CaseIterable {
 struct QuickAction: Identifiable {
     enum Target {
         case parameter(PlaybackParameter)
-        case options, wall, recipe(CommandRecipe), sequence(String)
+        case options, wall, gallery, recipe(CommandRecipe), sequence(String)
         case queueTrack(QueueRow)
         case search, queue, player, playback, next, previous, mute, shuffle, repeatMode, sleep
         case insights, organize, settings(SettingsTopic), playlist(Playlist)
@@ -106,6 +106,9 @@ struct QuickAction: Identifiable {
             QuickAction("正在播放", "music.note", "播放详情 播放页 封面", .player)
         ]
         actions.append(.init("外观与快捷操作", "slider.horizontal.3", "预设 主题色 组合命令 右键菜单", .options))
+        if !player.snapshot.queue.isEmpty {
+            actions.append(.init("队列拼贴", "square.grid.2x2", "队列封面 拼贴播放 gallery", .gallery))
+        }
         actions.append(.init("封面墙", "square.grid.3x3", "海报墙", .wall))
         for recipe in history.recipes ?? [] {
             actions.append(.init(recipe.name, "bolt", "组合命令", .recipe(recipe)))
