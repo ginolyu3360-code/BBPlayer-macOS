@@ -27,6 +27,7 @@ enum MosaicTile {
 struct PlaylistMosaic: View {
     let model: AppModel
     let playlist: Playlist
+    @AppStorage("playlist-single-cover") private var singleCover = false
     @State private var covers: [URL] = []
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -38,7 +39,7 @@ struct PlaylistMosaic: View {
                     Image(nsImage: image).resizable().scaledToFill()
                 } else if let url = playlist.coverURL {
                     Artwork(url: url, radius: 0)
-                } else if covers.count > 1 {
+                } else if !singleCover && covers.count > 1 {
                     GeometryReader { [covers] proxy in
                         let tiles = MosaicTile.frames(count: covers.count, side: proxy.size.width)
                         ForEach(tiles.indices, id: \.self) { i in

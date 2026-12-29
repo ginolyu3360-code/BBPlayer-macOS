@@ -566,6 +566,13 @@ struct LyricScrollView: View {
             VStack(spacing: 0) {
                 if !lines.isEmpty {
                     HStack {
+                        if player.loopingLine != nil {
+                            Button("结束单句循环") { player.clearLineLoop() }.buttonStyle(.borderless)
+                        } else if let activeIndex {
+                            Button("单句循环") { player.loopLine(activeIndex) }
+                                .buttonStyle(.borderless)
+                                .disabled(!player.canLoopLine(activeIndex))
+                        }
                         if following && interlude {
                             Label("间奏", systemImage: "music.note").foregroundStyle(.secondary)
                         }
@@ -593,6 +600,16 @@ struct LyricScrollView: View {
                                         scroll(proxy, to: i, animated: true)
                                     } label: { lyric(line, active: active, distance: distance) }
                                     .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button("复制本句") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(line.text, forType: .string)
+                                        }
+                                        Button("循环本句") { player.loopLine(i) }.disabled(!player.canLoopLine(i))
+                                        Divider()
+                                        Button("本句提前 0.05 秒") { shift(i, by: -0.05) }
+                                        Button("本句延后 0.05 秒") { shift(i, by: 0.05) }
+                                    }
                                     .accessibilityAddTraits(active ? .isSelected : [])
                                     .id(i)
                                 }
@@ -709,6 +726,17 @@ struct LyricScrollView: View {
         } else {
             Color.black
         }
+    }
+
+    private func shift(_ index: Int, by seconds: Double) {
+        guard let document = model.player.lyrics.shiftingLine(index, by: seconds) else {
+            model.message = "本句起点不能越过相邻歌词或歌曲开头。"
+            return
+        }
+        do {
+            try model.applyLyrics(document)
+            model.notice = "本句起点 " + String(format: "%.2f 秒", document.lines[index].start)
+        } catch { model.message = error.localizedDescription }
     }
 
     private func seek(_ line: LyricLine) {

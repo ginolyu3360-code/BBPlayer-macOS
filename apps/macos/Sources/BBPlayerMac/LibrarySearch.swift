@@ -5,6 +5,8 @@ enum PlaylistGridOrder: String, CaseIterable {
     case original = "默认顺序"
     case name = "标题"
     case largest = "歌曲最多"
+    case smallest = "歌曲最少"
+    case reverseName = "标题倒序"
 
     func results(_ lists: [Playlist], matching query: String) -> [Playlist] {
         let filtered = lists.filter { QuickAction.matches(query, in: $0.title + " " + ($0.summary ?? "")) }
@@ -12,6 +14,8 @@ enum PlaylistGridOrder: String, CaseIterable {
         case .original: return filtered
         case .name: return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .largest: return filtered.sorted { $0.count > $1.count }
+        case .smallest: return filtered.sorted { $0.count < $1.count }
+        case .reverseName: return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedDescending }
         }
     }
 }

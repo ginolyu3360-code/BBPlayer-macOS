@@ -22,12 +22,14 @@ import AppKit
     public private(set) var errorMessage: String?
     public private(set) var spectrum: [Float] = Array(repeating: 0, count: 48)
     public private(set) var waveform: [Float] = []
+    public private(set) var loopingLine: Int?
+    private var loopRange: Range<Double>?
     public private(set) var lyrics = LyricDocument()
     public private(set) var sleepEnd: Date?
     public private(set) var pauseAtTrackEnd = false
     public var hasSleepTimer: Bool { pauseAtTrackEnd || sleepEnd != nil }
     public var canPauseAtTrackEnd: Bool { currentTrack != nil && previewSnapshot == nil }
-    public var preferences = PlayerPreferences() { didSet { applyPreferences() } }
+    public var preferences = PlayerPreferences() { didSet { if oldValue.lyricOffset != preferences.lyricOffset { clearLineLoop() }; applyPreferences() } }
     public var visualizerVisible = false { didSet { if oldValue != visualizerVisible { updateSpectrumDemand() } } }
     public var waveformVisible = false { didSet { if oldValue != waveformVisible { updateSpectrumDemand() } } }
     public var lyricsVisible = false { didSet { if oldValue != lyricsVisible { updateSpectrumDemand() } } }
@@ -155,6 +157,11 @@ import AppKit
         endToken = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
                 guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                if let range = self.loopRange {
+                    self.seek(to: range.lowerBound)
+                    if self.wantsPlayback { self.player.playImmediately(atRate: Float(self.snapshot.rate)) }
+                    return
+                }
                 if self.isPlaying { self.captureAudibleTail() }
                 self.finishHistory(completed: self.coveredMedia >= self.duration * 0.9)
                 if self.previewSnapshot != nil { self.endPreview(); return }
@@ -233,6 +240,7 @@ import AppKit
     public func seek(to seconds: Double) {
         guard !libraryWritesSuspended, !hasShutdown, seconds.isFinite else { return }
         let target = max(0, min(seconds, duration > 0 ? duration : seconds))
+        if let loopRange, !loopRange.contains(target) { clearLineLoop() }
         previousPosition = nil
         _ = accumulator.update(clock: ProcessInfo.processInfo.systemUptime, audible: false)
         let seeking = UUID(); seekToken = seeking
@@ -274,6 +282,17 @@ import AppKit
         else { snapshot.queue.append(contentsOf: additions); queueDidChange(); saveCheckpoint() }
         return additions.count
     }
+    public func removeDuplicates(expected: IndexSet) {
+        guard !libraryWritesSuspended, !hasShutdown, !expected.isEmpty,
+              snapshot.duplicateIndices == expected else { return }
+        let retained = snapshot.queue.indices.filter { !expected.contains($0) }
+        guard let active = retained.firstIndex(of: snapshot.index) else { return }
+        snapshot.queue = retained.map { snapshot.queue[$0] }
+        snapshot.index = active
+        queueDidChange()
+        saveCheckpoint()
+    }
+
     public func removeFromQueue(at index: Int) {
         guard !libraryWritesSuspended, !hasShutdown else { return }
         guard snapshot.queue.indices.contains(index) else { return }
@@ -343,9 +362,35 @@ import AppKit
         lyrics = previewLyrics ?? LyricDocument(); previewLyrics = nil; chapters = []
         if wasPlaying { play() }
     }
-    public func setLyrics(_ document: LyricDocument) { lyrics = document }
+    public func setLyrics(_ document: LyricDocument) {
+        clearLineLoop()
+        lyrics = document
+    }
+
+    public func clearLineLoop() {
+        guard loopingLine != nil else { return }
+        player.currentItem?.forwardPlaybackEndTime = .invalid
+        loopRange = nil
+        loopingLine = nil
+    }
+
+    public func canLoopLine(_ index: Int) -> Bool {
+        player.currentItem != nil && lyrics.loopRange(at: index, globalOffset: preferences.lyricOffset, duration: duration) != nil
+    }
+
+    public func loopLine(_ index: Int) {
+        guard !libraryWritesSuspended, !hasShutdown, let item = player.currentItem,
+              let range = lyrics.loopRange(at: index, globalOffset: preferences.lyricOffset, duration: duration) else { return }
+        pauseAtTrackEnd = false
+        loopRange = range
+        loopingLine = index
+        item.forwardPlaybackEndTime = CMTime(seconds: range.upperBound, preferredTimescale: 1000)
+        seek(to: range.lowerBound)
+        play()
+    }
     public func setPauseAtTrackEnd() {
         guard canPauseAtTrackEnd else { return }
+        clearLineLoop()
         setSleepTimer(minutes: nil)
         pauseAtTrackEnd = true
         cancelPrefetch(reset: true)
@@ -379,6 +424,7 @@ import AppKit
         MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
     public func stop() {
+        clearLineLoop()
         recovery.reset(); seekToken = nil
         equalizerDetach?.cancel(); equalizerDetach = nil; audioTapContext = nil; equalizerStatus = 0
         loadTask?.cancel(); metadataTask?.cancel(); metadataTask = nil; visualizationTask?.cancel(); visualizationTask = nil; cancelPrefetch(reset: true)

@@ -67,6 +67,10 @@ struct QueueView: View {
 
     var followCurrent = false
     @State private var savingQueue = false
+    @State private var selecting = false
+    @State private var selected = IndexSet()
+    @State private var duplicates = IndexSet()
+    @State private var confirming = false
     @State private var query = ""
     private struct ScrollRequest: Equatable {
         let query: String
@@ -85,7 +89,36 @@ struct QueueView: View {
         } else {
             let rows = QueueRow.rows(queue, matching: query)
             VStack(spacing: 8) {
-                MusicSearchField(placeholder: "筛选歌曲、歌手或 BV 号", text: $query)
+                HStack {
+                    MusicSearchField(placeholder: "筛选歌曲、歌手或 BV 号", text: $query)
+                    Button(selecting ? "完成" : "多选") {
+                        selected = []
+                        selecting.toggle()
+                    }.buttonStyle(.borderless)
+                }
+                if selecting {
+                    HStack {
+                        Button("全选") { selected = IndexSet(rows.map(\.index)) }
+                        Button("清空选择") { selected = [] }.disabled(selected.isEmpty)
+                        Spacer()
+                        Menu("移动 (\(selected.count))") {
+                            Button("移到当前歌曲后") { moveSelection(to: player.snapshot.index + 1) }
+                                .disabled(selected.contains(player.snapshot.index))
+                            Button("移到队尾") { moveSelection(to: queue.count) }
+                        }.disabled(selected.isEmpty).fixedSize()
+                        Button("去重") {
+                            duplicates = player.snapshot.duplicateIndices
+                            confirming = true
+                        }.disabled(player.snapshot.duplicateIndices.isEmpty)
+                    }.buttonStyle(.borderless).font(.callout)
+                    .alert("从整个队列移除 \(duplicates.count) 个重复项？", isPresented: $confirming) {
+                        Button("取消", role: .cancel) {}
+                        Button("移除重复项", role: .destructive) {
+                            player.removeDuplicates(expected: duplicates)
+                            selected = []
+                        }
+                    } message: { Text("保留当前播放项，其他歌曲保留首次出现的位置。歌单和文件不受影响。") }
+                }
                 HStack {
                     Text(filtering ? "匹配 \(rows.count) / \(queue.count) 首" : "当前 \(player.snapshot.index + 1) / \(queue.count) 首")
                         .monospacedDigit().foregroundStyle(.secondary)
@@ -113,13 +146,15 @@ struct QueueView: View {
             ScrollViewReader { proxy in
                 List {
                     ForEach(rows) { row in
-                        queueItem(row).moveDisabled(filtering)
+                        queueItem(row).moveDisabled(filtering || selecting)
                     }.onMove { offsets, destination in
-                        guard !filtering else { return }
+                        guard !filtering, !selecting else { return }
                         player.moveQueue(fromOffsets: offsets, toOffset: destination)
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden)
+                .onChange(of: query) { selected = [] }
+                .onChange(of: queue.map(\.id)) { selected = []; confirming = false }
                 .animation(reduceMotion || filtering || rows.count > 300 ? nil : .easeInOut(duration: 0.2), value: rows.map(\.id))
                 .overlay {
                     if rows.isEmpty {
@@ -149,12 +184,27 @@ struct QueueView: View {
         }
     }
 
+    private func toggleSelection(_ index: Int) {
+        if selected.contains(index) { selected.remove(index) }
+        else { selected.insert(index) }
+    }
+
+    private func moveSelection(to destination: Int) {
+        model.player.moveQueue(fromOffsets: selected, toOffset: destination)
+        selected = []
+    }
+
     private func queueItem(_ row: QueueRow) -> some View {
         let player = model.player
         let index = row.index, track = row.track
         let current = index == player.snapshot.index
         return HStack(spacing: 8) {
-            if filtering && !current {
+            if selecting {
+                Button { toggleSelection(index) } label: {
+                    Image(systemName: selected.contains(index) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected.contains(index) ? Color.accentColor : Color.secondary)
+                }.buttonStyle(.plain).accessibilityLabel("选择第\(index + 1)首")
+            } else if filtering && !current {
                 Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
                 Image(systemName: current ? "speaker.wave.2.fill" : "line.3.horizontal")
@@ -163,31 +213,38 @@ struct QueueView: View {
             }
             Artwork(url: track.coverURL, radius: 6, seed: track.id, thumbnail: true)
                 .frame(width: 34, height: 34)
-            Button { player.skip(to: index) } label: {
+            Button {
+                if selecting { toggleSelection(index) }
+                else { player.skip(to: index) }
+            } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title).lineLimit(1)
                     Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain).help(track.title + " · " + track.artist)
-            ActionMenu(title: "队列操作") {
-                Button("移到当前歌曲后") {
-                    player.moveQueue(fromOffsets: IndexSet(integer: index), toOffset: player.snapshot.index + 1)
-                }.disabled(current || index == player.snapshot.index + 1)
-                Button("移到队尾") {
-                    player.moveQueue(fromOffsets: IndexSet(integer: index), toOffset: player.snapshot.queue.count)
-                }.disabled(index + 1 >= player.snapshot.queue.count)
-                if !filtering {
-                    Divider()
-                    Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
-                    Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
-                }
-                Divider()
-                Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
-            }
+            if !selecting { queueMenu(player, index: index, current: current) }
         }.padding(.vertical, 5)
         .listRowBackground(current ? colors.selection : Color.clear)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: current)
         .background { if index == 0 { OverlayScroller() } }
+    }
+
+    private func queueMenu(_ player: NativePlaybackEngine, index: Int, current: Bool) -> some View {
+        ActionMenu(title: "队列操作") {
+            Button("移到当前歌曲后") {
+                player.moveQueue(fromOffsets: IndexSet(integer: index), toOffset: player.snapshot.index + 1)
+            }.disabled(current || index == player.snapshot.index + 1)
+            Button("移到队尾") {
+                player.moveQueue(fromOffsets: IndexSet(integer: index), toOffset: player.snapshot.queue.count)
+            }.disabled(index + 1 >= player.snapshot.queue.count)
+            if !filtering {
+                Divider()
+                Button("上移") { player.moveQueue(from: index, to: index - 1) }.disabled(index == 0)
+                Button("下移") { player.moveQueue(from: index, to: index + 1) }.disabled(index + 1 >= player.snapshot.queue.count)
+            }
+            Divider()
+            Button("从队列移除", role: .destructive) { player.removeFromQueue(at: index) }
+        }
     }
 }
 

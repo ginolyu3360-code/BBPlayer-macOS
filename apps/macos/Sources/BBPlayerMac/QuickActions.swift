@@ -33,6 +33,7 @@ enum SettingsTopic: String, CaseIterable {
 
 struct QuickAction: Identifiable {
     enum Target {
+        case parameter(PlaybackParameter)
         case queueTrack(QueueRow)
         case search, queue, player, playback, next, previous, mute, shuffle, repeatMode, sleep
         case insights, organize, settings(SettingsTopic), playlist(Playlist)
@@ -64,6 +65,7 @@ struct QuickAction: Identifiable {
     }
 
     var transient: Bool {
+        if case .parameter = target { return true }
         if case .queueTrack = target { return true }
         return false
     }
@@ -86,6 +88,9 @@ struct QuickAction: Identifiable {
 
     @MainActor static func results(_ query: String, model: AppModel, history: ActionHistory = ActionHistory()) -> [QuickAction] {
         let player = model.player
+        if let parameter = PlaybackParameter.parse(query, duration: player.duration) {
+            return [.init(parameter.title, "slider.horizontal.3", "", .parameter(parameter))]
+        }
         if let matches = queueResults(query, queue: player.snapshot.queue) { return matches }
         var actions = [
             QuickAction("搜索歌曲", "magnifyingglass", "查找 search", .search),
@@ -208,6 +213,8 @@ struct QuickActionPanel: View {
                 .onChange(of: index) { _, value in if actions.indices.contains(value) { proxy.scrollTo(actions[value].id) } }
             }
             Divider()
+            Text("音量 60   ·   倍速 1.25   ·   定时 30   ·   跳转 1:20")
+                .font(.caption).foregroundStyle(.secondary).padding(.top, 7)
             HStack {
                 Text("↑ ↓ 选择     ↩ 执行     Esc 关闭").foregroundStyle(.secondary)
                 Spacer()

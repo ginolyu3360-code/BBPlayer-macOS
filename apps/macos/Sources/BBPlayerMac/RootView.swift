@@ -18,6 +18,8 @@ struct RootView: View {
     @AppStorage(HomeLayout.key) private var homeLayoutData = Data()
     @AppStorage(GridDensity.key) private var gridDensity = GridDensity.medium
     @State private var gridQuery = ""
+    @State private var gridFolder = ""
+    @AppStorage("playlist-single-cover") private var singleCover = false
     @AppStorage("playlist-grid-order") private var gridOrder = PlaylistGridOrder.original
     @State private var editingHome = false
     @State private var showMix = false
@@ -491,6 +493,8 @@ struct RootView: View {
                         Button { editingHome = true } label: { Label("首页布局", systemImage: "slider.horizontal.3") }
                     } else {
                         Menu {
+                            Toggle("使用单张封面", isOn: $singleCover)
+                            Divider()
                             Picker("网格密度", selection: $gridDensity) {
                                 ForEach(GridDensity.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                             }.pickerStyle(.inline)
@@ -588,9 +592,22 @@ struct RootView: View {
     }
 
     private var playlistBrowser: some View {
-        let lists = gridOrder.results(model.libraryPlaylists, matching: gridQuery)
+        let folders = model.playlistFolders
+        let folder = folders.first { $0.id == gridFolder }
+        let candidates = model.libraryPlaylists.filter { list in
+            guard let folder else { return true }
+            return model.playlistOrganization.folderAssignments[list.id] == folder.id
+        }
+        let lists = gridOrder.results(candidates, matching: gridQuery)
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
+                if !folders.isEmpty {
+                    Picker("文件夹", selection: $gridFolder) {
+                        Text("全部文件夹").tag("")
+                        ForEach(folders) { Text($0.name).tag($0.id) }
+                    }.labelsHidden().frame(width: 118)
+                    .onChange(of: folders) { if folder == nil { gridFolder = "" } }
+                }
                 MusicSearchField(placeholder: "筛选歌单标题或简介", text: $gridQuery)
                 Text("\(lists.count) 个").monospacedDigit().foregroundStyle(.secondary)
                 Picker("排序", selection: $gridOrder) {
@@ -600,7 +617,7 @@ struct RootView: View {
             if lists.isEmpty {
                 ContentUnavailableView {
                     Label("没有匹配的歌单", systemImage: "magnifyingglass")
-                } actions: { Button("清除筛选") { gridQuery = "" } }
+                } actions: { Button("清除筛选") { gridQuery = ""; gridFolder = "" } }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 MusicScrollView { playlistGrid(lists).padding(20) }
@@ -1091,6 +1108,16 @@ struct RootView: View {
         case .search: model.showPlayer = false; model.searchFocusRequest += 1
         case .player: model.playbackPanel = nil; model.showPlayer = true
         case .queue: model.playbackPanel = .queue
+        case .parameter(let parameter):
+            switch parameter {
+            case .volume(let value): model.adjustVolume(by: Double(value) / 100 - model.player.preferences.volume)
+            case .rate(let value): model.player.setRate(value)
+            case .sleep(let value): model.player.setSleepTimer(minutes: value == 0 ? nil : Double(value))
+            case .seek(let value):
+                guard Double(value) < model.player.duration else { return }
+                model.player.seek(to: Double(value))
+            }
+            model.notice = parameter.title
         case .queueTrack(let row):
             let queue = model.player.snapshot.queue
             guard queue.indices.contains(row.index), queue[row.index].id == row.track.id else {
