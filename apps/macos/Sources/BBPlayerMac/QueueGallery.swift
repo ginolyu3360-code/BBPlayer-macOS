@@ -32,7 +32,8 @@ struct QueueGallery: View {
     var commands: (() -> Void)?
     @Environment(\.playbackColors) private var colors
     @Environment(\.accessibilityReduceTransparency) private var opaque
-    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("queue-mosaic") private var mosaic = true
+    @AppStorage("playback-plain-background") private var plain = false
     @State private var results: [Int] = []
     @State private var displayed: QueueGallerySearch?
     @State private var selection = 0
@@ -55,10 +56,10 @@ struct QueueGallery: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background {
                     colors.backdrop
-                    if !opaque && colors.tinted {
-                        LinearGradient(colors: [colors.accent.opacity(0.22), .clear, colors.accent.opacity(0.07)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                            .animation(reduced ? nil : .easeInOut(duration: 0.35), value: colors)
+                    if !plain && !opaque && colors.tinted {
+                        PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
+                                         animated: model.mainWindowVisible && model.player.isPlaying && model.player.preferences.fluidBackground,
+                                         immersive: true)
                     }
                 }
             }
@@ -75,6 +76,11 @@ struct QueueGallery: View {
                 Text(expanded ? "沉浸拼贴" : "队列拼贴").font(.title2.bold()).fixedSize()
                 Text("\(results.count) / \(request.queue.count) 首").monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
+                if expanded {
+                    Button { mosaic.toggle() } label: {
+                        Image(systemName: mosaic ? "square.grid.3x3" : "rectangle.grid.1x2")
+                    }.help(mosaic ? "等大排列" : "大小拼贴").accessibilityLabel(mosaic ? "等大排列" : "大小拼贴")
+                }
                 if let commands {
                     Button(action: commands) { Image(systemName: "command") }
                         .keyboardShortcut("k", modifiers: .command).accessibilityLabel("命令面板")
@@ -83,7 +89,9 @@ struct QueueGallery: View {
                     Button("沉浸拼贴") { dismiss(); model.stageQuery = query }
                 }
                 Button(dense ? "大封面" : "紧凑排列") { dense.toggle() }
-                Button("定位当前", systemImage: "scope") { query = ""; locate += 1 }
+                Button { query = ""; locate += 1 } label: {
+                    Label("定位当前", systemImage: "scope").fixedSize()
+                }
                     .disabled(request.queue.isEmpty)
                 Button(expanded ? "退出拼贴" : "关闭") {
                     if expanded { model.stageQuery = nil } else { dismiss() }
@@ -146,39 +154,100 @@ struct QueueGallery: View {
         }
     }
 
-    private func grid(_ request: QueueGallerySearch, current: Int, width: CGFloat) -> some View {
+    @ViewBuilder private func grid(_ request: QueueGallerySearch, current: Int, width: CGFloat) -> some View {
         let visible = results
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: max(3, Int(width / (dense ? 87 : 122)))), spacing: 12) {
-                    ForEach(visible.indices, id: \.self) { i in
-                        let index = visible[i]
-                        let track = request.queue[index]
-                        Button { play(i, request) } label: {
-                            GalleryTile(track: track, number: index + 1, current: current == index,
-                                        selected: selection == i, dense: dense)
+        if expanded && mosaic && width >= 480 {
+            mosaicGrid(request, visible: visible, current: current)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: max(3, Int(width / (dense ? 87 : 122)))), spacing: 12) {
+                        ForEach(visible.indices, id: \.self) { i in
+                            let index = visible[i]
+                            let track = request.queue[index]
+                            Button { play(i, request) } label: {
+                                GalleryTile(track: track, number: index + 1, current: current == index,
+                                            selected: selection == i, dense: dense)
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(index + 1) · \(track.title) · \(track.artist)")
+                            .id(i)
                         }
-                        .buttonStyle(.plain)
-                        .help("\(index + 1) · \(track.title) · \(track.artist)")
-                        .id(i)
-                    }
-                }.padding(4)
-            }
-            .onChange(of: current) {
-                guard expanded, query.isEmpty, let i = visible.firstIndex(of: current) else { return }
-                selection = i
-                proxy.scrollTo(i, anchor: .center)
-            }
-            .onChange(of: locate) {
-                selection = results.firstIndex(of: current) ?? 0
-                proxy.scrollTo(selection, anchor: .center)
-            }
-            .onChange(of: selection) { proxy.scrollTo(selection) }
-            .task(id: dense) {
-                await Task.yield()
-                if !Task.isCancelled { proxy.scrollTo(selection, anchor: .center) }
+                    }.padding(4)
+                }
+                .onChange(of: current) {
+                    guard expanded, query.isEmpty, let i = visible.firstIndex(of: current) else { return }
+                    selection = i
+                    proxy.scrollTo(i, anchor: .center)
+                }
+                .onChange(of: locate) {
+                    selection = results.firstIndex(of: current) ?? 0
+                    proxy.scrollTo(selection, anchor: .center)
+                }
+                .onChange(of: selection) { proxy.scrollTo(selection) }
+                .task(id: dense) {
+                    await Task.yield()
+                    if !Task.isCancelled { proxy.scrollTo(selection, anchor: .center) }
+                }
             }
         }
+    }
+
+    private func mosaicGrid(_ request: QueueGallerySearch, visible: [Int], current: Int) -> some View {
+        GeometryReader { geometry in
+            let layout = MosaicLayout(width: geometry.size.width - 16, dense: dense, count: visible.count)
+            let focus = visible.firstIndex(of: current)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(0..<layout.rows, id: \.self) { row in
+                            let offsets = layout.items(row, focus: focus)
+                            HStack(alignment: .top, spacing: 10) {
+                                if let first = offsets.first {
+                                    tile(first, request, visible: visible, current: current, large: true)
+                                        .frame(width: layout.side * 2 + 10)
+                                }
+                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(layout.side), spacing: 10),
+                                                         count: layout.columns - 2), spacing: 8) {
+                                    ForEach(offsets.dropFirst(), id: \.self) { i in
+                                        tile(i, request, visible: visible, current: current, large: false)
+                                    }
+                                }
+                            }
+                            .frame(height: layout.side * 2 + 54, alignment: .top)
+                            .id(row)
+                        }
+                    }.padding(4)
+                }
+                .task(id: layout.side) {
+                    let target = selection
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(target / layout.capacity, anchor: .center)
+                    // Correct the initial estimate once lazy rows have their final height.
+                    try? await Task.sleep(for: .milliseconds(170))
+                    guard !Task.isCancelled, selection == target else { return }
+                    proxy.scrollTo(target / layout.capacity, anchor: .center)
+                }
+                .onChange(of: selection) { proxy.scrollTo(selection / layout.capacity) }
+                .onChange(of: locate) {
+                    selection = focus ?? 0
+                    proxy.scrollTo(selection / layout.capacity, anchor: .center)
+                }
+                .onChange(of: current) {
+                    if query.isEmpty, let focus { selection = focus }
+                }
+            }
+        }
+    }
+
+    private func tile(_ i: Int, _ request: QueueGallerySearch, visible: [Int], current: Int, large: Bool) -> some View {
+        let index = visible[i]
+        let track = request.queue[index]
+        return Button { play(i, request) } label: {
+            GalleryTile(track: track, number: index + 1, current: current == index,
+                        selected: selection == i, dense: !large, large: large)
+        }.buttonStyle(.plain).help("\(index + 1) · \(track.title) · \(track.artist)")
     }
 
     private func play(_ offset: Int, _ request: QueueGallerySearch) {
@@ -191,19 +260,42 @@ struct QueueGallery: View {
     }
 }
 
+struct MosaicLayout {
+    let columns: Int
+    let count: Int
+    let side: CGFloat
+    var capacity: Int { 2 * columns - 3 }
+    var rows: Int { (count + capacity - 1) / capacity }
+
+    init(width: CGFloat, dense: Bool, count: Int) {
+        self.count = count
+        columns = max(4, Int(width / (dense ? 90 : 117)))
+        side = max(1, (width - 8 - CGFloat(columns - 1) * 10) / CGFloat(columns))
+    }
+
+    func items(_ row: Int, focus: Int?) -> [Int] {
+        guard row >= 0, row < rows else { return [] }
+        let start = row * capacity
+        let range = start..<min(count, start + capacity)
+        guard let focus, range.contains(focus) else { return Array(range) }
+        return [focus] + range.filter { $0 != focus }
+    }
+}
+
 private struct GalleryTile: View {
     let track: Track
     let number: Int
     let current: Bool
     let selected: Bool
     let dense: Bool
+    var large = false
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Color.clear.aspectRatio(1, contentMode: .fit)
-                .overlay { Artwork(url: track.coverURL, radius: 9, seed: track.id, thumbnail: true) }
+                .overlay { Artwork(url: track.coverURL, radius: 9, seed: track.id, thumbnail: !large) }
                 .overlay(alignment: .topLeading) {
                     HStack(spacing: 3) {
                         if current { Image(systemName: "speaker.wave.2.fill") }

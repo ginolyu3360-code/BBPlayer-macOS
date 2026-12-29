@@ -215,13 +215,23 @@ struct MenuBarControls: View {
                 Button { player.next() } label: { Image(systemName: "forward.fill") }.accessibilityLabel("下一首")
                 Spacer()
                 Button { model.toggleMute() } label: { Image(systemName: player.preferences.volume == 0 ? "speaker.slash" : "speaker.wave.2") }
-                Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 90).accessibilityLabel("音量")
+                VolumeSlider(value: $model.player.preferences.volume).help("滚轮调节音量").frame(width: 90).accessibilityLabel("音量")
             }.buttonStyle(.plain)
             Divider()
             Toggle("桌面歌词", isOn: Binding(get: { model.player.preferences.floatingLyrics }, set: { model.player.preferences.floatingLyrics = $0; model.updateVisibility() }))
             Toggle("锁定歌词（点击穿透）", isOn: Binding(get: { model.player.preferences.floatingLocked }, set: { model.player.preferences.floatingLocked = $0; model.updateVisibility() }))
             Divider()
-            Button("迷你播放器") { model.compactPlayer.toggle() }
+            HStack {
+                Button("迷你播放器") { model.compactPlayer.toggle() }
+                Button("沉浸拼贴") { model.openStage() }.disabled(player.currentTrack == nil)
+                Spacer()
+                Button { model.togglePlaybackShuffle() } label: {
+                    Image(systemName: "shuffle").foregroundStyle(player.snapshot.shuffled ? Color.accentColor : .secondary)
+                }.buttonStyle(.plain).accessibilityLabel(player.snapshot.shuffled ? "关闭随机播放" : "开启随机播放")
+                Button { model.cyclePlaybackRepeat() } label: {
+                    Image(systemName: player.snapshot.repeatMode == .track ? "repeat.1" : "repeat")
+                }.buttonStyle(.plain).help(model.repeatLabel).accessibilityLabel("切换循环模式 · " + model.repeatLabel)
+            }
             Button("打开 BBPlayer") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true); model.mainWindowVisible = true; model.updateVisibility() }
             Button("退出 BBPlayer") { NSApp.terminate(nil) }.keyboardShortcut("q")
         }.padding(16).frame(width: 315).disabled(model.isRestoringLibrary)

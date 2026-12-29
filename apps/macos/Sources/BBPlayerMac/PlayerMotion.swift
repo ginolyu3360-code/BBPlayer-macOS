@@ -61,3 +61,30 @@ struct BackdropMotionPicker: View {
         }
     }
 }
+
+enum BackdropQuality: String, CaseIterable {
+    case low = "节能"
+    case normal = "均衡"
+    case high = "流畅"
+
+    static let key = "backdrop-quality"
+    var interval: Double {
+        switch self {
+        case .low: return 1.0 / 4
+        case .normal: return 1.0 / 8
+        case .high: return 1.0 / 16
+        }
+    }
+
+    func layers(_ motion: BackdropMotion) -> Int {
+        self == .low || motion == .glow ? 1 : 3
+    }
+}
+
+enum LyricGlow {
+    static let key = "lyric-glow-strength"
+    static func radius(time: Double, strength: Double, moving: Bool) -> Double {
+        guard moving, time.isFinite, strength.isFinite else { return 0 }
+        return min(1, max(0, strength)) * (5 + 2 * sin(time.truncatingRemainder(dividingBy: 3) * 2 * .pi / 3))
+    }
+}

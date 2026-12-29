@@ -9,6 +9,8 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("accent-hue") private var accentHue = -1.0
     private var colors: PlaybackColors { PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark) }
+    @AppStorage(BackdropQuality.key) private var quality = BackdropQuality.normal
+    @AppStorage(LyricGlow.key) private var glow = 0.45
     @AppStorage("lyrics-character-highlight") private var characterHighlight = true
     @AppStorage("playback-disc-artwork") private var disc = false
     @AppStorage("playback-plain-background") private var plain = false
@@ -106,6 +108,11 @@ struct SettingsView: View {
                 LyricFocusPicker()
                 LyricMotionPicker()
                 Toggle("逐字高亮", isOn: $characterHighlight)
+                HStack {
+                    Text("逐字呼吸光晕")
+                    Slider(value: $glow, in: 0...1, step: 0.05).accessibilityLabel("逐字光晕强度")
+                    Text(glow, format: .percent.precision(.fractionLength(0))).monospacedDigit().frame(width: 48)
+                }.disabled(!characterHighlight)
                 LyricPresentationSettings(model: model)
                 Toggle("桌面悬浮歌词", isOn: $model.player.preferences.floatingLyrics)
                 Toggle("锁定并点击穿透", isOn: $model.player.preferences.floatingLocked)
@@ -126,6 +133,9 @@ struct SettingsView: View {
                 Toggle("唱片封面", isOn: $disc)
                 Toggle("纯色背景", isOn: $plain)
                 Toggle("流光背景", isOn: $model.player.preferences.fluidBackground).disabled(plain)
+                Picker("背景性能", selection: $quality) {
+                    ForEach(BackdropQuality.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).disabled(plain || !model.player.preferences.fluidBackground)
                 BackdropMotionPicker().disabled(plain || !model.player.preferences.fluidBackground)
                 Toggle("控制区保持明亮", isOn: $keepVisible)
                 Text("主窗口不可见时停止绘制，已打开的桌面歌词独立更新。").font(.caption).foregroundStyle(.secondary)

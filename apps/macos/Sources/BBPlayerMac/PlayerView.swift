@@ -49,7 +49,7 @@ struct PlayerView: View {
                     colors.backdrop
                 } else {
                     PlaybackBackdrop(url: model.player.currentTrack?.coverURL,
-                                     animated: model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying,
+                                     animated: model.stageQuery == nil && model.player.preferences.fluidBackground && model.mainWindowVisible && model.player.isPlaying,
                                      immersive: immersive)
                 }
                 if geometry.size.height < minimumContentHeight {
@@ -830,6 +830,7 @@ struct WordLine: View {
     var accent = true
     var moving = false
     let position: () -> Double
+    @AppStorage(LyricGlow.key) private var glow = 0.45
     @AppStorage("lyrics-character-highlight") private var characterHighlight = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -839,6 +840,8 @@ struct WordLine: View {
         } else {
             TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !moving)) { _ in
                 let time = position()
+                let radius = LyricGlow.radius(time: time, strength: glow,
+                                               moving: moving && characterHighlight && !reduceMotion && contrast == .standard)
                 line.words.reduce(Text("")) { result, word in
                     let fraction = word.highlightFraction(at: time)
                     guard characterHighlight && !reduceMotion && fraction > 0 && fraction < 1 else {
@@ -851,6 +854,7 @@ struct WordLine: View {
                     let upcoming = Text(parts.upcoming).foregroundColor(wordColor(0))
                     return result + sung + current + upcoming
                 }
+                .shadow(color: radius > 0 ? colors.accent.opacity(0.5) : .clear, radius: radius)
                 .accessibilityLabel(line.text)
             }
         }
@@ -1008,7 +1012,7 @@ enum PlaybackAdjustment {
     }
 }
 
-private struct VolumeSlider: NSViewRepresentable {
+struct VolumeSlider: NSViewRepresentable {
     @Binding var value: Double
     @Environment(\.isEnabled) private var enabled
 
@@ -1177,7 +1181,8 @@ private struct LiveWaveformTrack: View {
     }
 }
 
-private struct PlaybackBackdrop: View {
+struct PlaybackBackdrop: View {
+    @AppStorage(BackdropQuality.key) private var quality = BackdropQuality.normal
     @AppStorage(BackdropMotion.key) private var motion = BackdropMotion.glow
     @Environment(\.playbackColors) private var colors
     let url: URL?
@@ -1220,9 +1225,9 @@ private struct PlaybackBackdrop: View {
                     .id(wash?.url)
                     .transition(.opacity)
                     if animated && !reduceMotion {
-                        TimelineView(.animation(minimumInterval: 0.125)) { frame in
+                        TimelineView(.animation(minimumInterval: quality.interval)) { frame in
                             let phase = frame.date.timeIntervalSinceReferenceDate * 0.24
-                            ForEach(0..<(motion == .glow ? 1 : 3), id: \.self) { layer in
+                            ForEach(0..<quality.layers(motion), id: \.self) { layer in
                                 let color = wash?.colors[layer] ?? colors.accent
                                 RadialGradient(colors: [color.opacity(strength * (motion == .glow ? 0.49 : 0.43)), .clear],
                                                center: motion.center(at: phase, layer: layer), startRadius: 0,

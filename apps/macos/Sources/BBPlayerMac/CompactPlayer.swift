@@ -79,6 +79,7 @@ struct CompactPlayerView: View {
     let setPinned: (Bool) -> Void
     let setExpanded: (Bool) -> Void
     @State private var expanded = false
+    @AppStorage("mini-lyrics") private var showLine = true
     @Environment(\.colorScheme) private var scheme
     @AppStorage("accent-hue") private var accentHue = -1.0
     private var colors: PlaybackColors { PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark) }
@@ -88,6 +89,7 @@ struct CompactPlayerView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button {
+                    model.stageQuery = nil
                     model.reopenWindow?()
                     model.playbackPanel = nil
                     model.showPlayer = true
@@ -96,7 +98,7 @@ struct CompactPlayerView: View {
                 }.help("打开播放详情").accessibilityLabel("打开播放详情")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentTrack?.title ?? "播放队列为空").font(.headline).lineLimit(1)
-                    Text(player.currentTrack?.artist ?? "从主窗口选择歌曲").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    MiniCaption(model: model, showLine: showLine)
                 }
                 Spacer()
                 Button { pinned.toggle(); setPinned(pinned) } label: { ToolIcon(symbol: pinned ? "pin.fill" : "pin") }
@@ -112,6 +114,9 @@ struct CompactPlayerView: View {
                 Button { player.next() } label: { ToolIcon(symbol: "forward.end.fill") }.help(player.snapshot.skipHelp(forward: true)).accessibilityLabel("下一首")
                 Spacer()
                 Menu {
+                    Toggle("显示当前歌词", isOn: $showLine)
+                    Button("沉浸拼贴") { model.openStage() }.disabled(player.currentTrack == nil)
+                    Divider()
                     Button(player.snapshot.shuffled ? "关闭随机播放" : "开启随机播放") { model.togglePlaybackShuffle() }
                     Button("切换循环模式 · " + model.repeatLabel) { model.cyclePlaybackRepeat() }
                     Divider()
@@ -122,11 +127,11 @@ struct CompactPlayerView: View {
                         .disabled(!player.canPauseAtTrackEnd || player.pauseAtTrackEnd)
                 } label: { ToolIcon(symbol: player.hasSleepTimer ? "moon.zzz.fill" : "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("播放选项").help("随机、循环与定时")
+                .accessibilityLabel("播放选项").help("歌词、拼贴与播放选项")
                 Button { model.toggleMute() } label: {
                     Image(systemName: player.preferences.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2").frame(width: 22)
                 }.accessibilityLabel(player.preferences.volume == 0 ? "恢复音量" : "静音")
-                Slider(value: $model.player.preferences.volume, in: 0...1).frame(width: 80).accessibilityLabel("音量")
+                VolumeSlider(value: $model.player.preferences.volume).help("滚轮调节音量").frame(width: 80).accessibilityLabel("音量")
                 Button { expanded.toggle(); setExpanded(expanded) } label: { ToolIcon(symbol: "list.bullet") }
                     .help(expanded ? "收起播放队列" : "展开播放队列").accessibilityLabel(expanded ? "收起播放队列" : "展开播放队列")
             }.buttonStyle(.plain)
@@ -139,5 +144,36 @@ struct CompactPlayerView: View {
         .padding(13).frame(width: 360, height: expanded ? 460 : 160, alignment: .leading)
         .background(colors.surface)
         .disabled(model.isRestoringLibrary)
+    }
+}
+
+extension AppModel {
+    func openStage() {
+        guard !isRestoringLibrary, player.currentTrack != nil else { return }
+        reopenWindow?()
+        stageQuery = ""
+    }
+}
+
+private struct MiniCaption: View {
+    let model: AppModel
+    let showLine: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var caption: String {
+        let player = model.player
+        let artist = player.currentTrack?.artist ?? "从主窗口选择歌曲"
+        guard showLine, !player.awaitingInitialPlayback else { return artist }
+        let position = player.position + player.preferences.lyricOffset
+        if let seconds = player.lyrics.interludeSeconds(at: position) { return "间奏 · \(seconds) 秒" }
+        guard let index = player.lyrics.index(at: position) else { return artist }
+        return player.lyrics.lines[index].text
+    }
+
+    var body: some View {
+        let line = caption
+        Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(line)
+            .contentTransition(reduced ? .identity : .opacity)
+            .animation(reduced ? nil : .easeOut(duration: 0.16), value: line)
     }
 }
