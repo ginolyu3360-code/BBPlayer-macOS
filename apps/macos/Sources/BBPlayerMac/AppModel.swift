@@ -153,6 +153,7 @@ struct BilibiliCredentialAccess {
     var busy = false
     var isRestoringLibrary = false
     var localFilesRevision = 0
+    var stageQuery: String?
     var playbackHue = PlaybackColors().hue
     var notice: String?
     var message: String?
@@ -1198,7 +1199,7 @@ struct BilibiliCredentialAccess {
         catch { message = error.localizedDescription }
     }
     func updateVisibility() {
-        player.visualizerVisible = mainWindowVisible && showPlayer
+        player.visualizerVisible = mainWindowVisible && showPlayer && stageQuery == nil
         floatingController?.update()
     }
     func editLocalAudio(_ track: Track) -> Bool {

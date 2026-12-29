@@ -21,6 +21,7 @@ struct ShortcutOptions: View {
     @AppStorage("menu-queue") private var queue = true
     @AppStorage("menu-download") private var download = true
     @AppStorage("menu-pages") private var pages = true
+    @AppStorage("artwork-surface") private var tinted = true
     @AppStorage("accent-hue") private var hue = -1.0
     @AppStorage("player-cover-percent") private var ratio = 49
     @AppStorage("player-background-blur") private var blur = 0
@@ -42,6 +43,7 @@ struct ShortcutOptions: View {
             HStack {
                 Text("主题色").bold()
                 Toggle("跟随封面", isOn: Binding(get: { hue < 0 }, set: { hue = $0 ? -1 : model.playbackHue }))
+                Toggle("背景着色", isOn: $tinted)
                 Slider(value: Binding(get: { max(0, hue) }, set: { hue = $0 }), in: 0...1).disabled(hue < 0)
                 Circle().fill(Color(hue: hue < 0 ? model.playbackHue : hue, saturation: 0.7, brightness: 0.8)).frame(width: 20)
             }

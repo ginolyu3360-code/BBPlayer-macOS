@@ -10,7 +10,12 @@ struct RootView: View {
     @FocusState private var panelFocus: PlaybackPanel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("accent-hue") private var accentHue = -1.0
-    private var colors: PlaybackColors { PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark) }
+    @AppStorage("artwork-surface") private var tinted = true
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var colors: PlaybackColors {
+        PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark,
+                       tinted: tinted && contrast == .standard && model.player.currentTrack?.coverURL != nil)
+    }
     @State private var sidebarVisible: Bool
     @Environment(\.openSettings) private var openSettings
     @State private var showingCommands = false
@@ -189,6 +194,14 @@ struct RootView: View {
                 .accessibilityLabel(sidebarShown ? "隐藏侧栏" : "显示侧栏")
             }
         }
+        .disabled(model.stageQuery != nil)
+        .accessibilityHidden(model.stageQuery != nil)
+        .overlay {
+            if let query = model.stageQuery {
+                QueueGallery(model: model, query: query, expanded: true, commands: { showingCommands = true })
+                    .id(query)
+            }
+        }
         .disabled(model.isRestoringLibrary)
         .background(colors.backdrop)
         .task(id: model.player.currentTrack?.coverURL) {
@@ -298,6 +311,7 @@ struct RootView: View {
             if visible && model.playbackPanel == .lyrics { model.playbackPanel = nil }
             model.updateVisibility()
         }
+        .onChange(of: model.stageQuery) { model.updateVisibility() }
         .onChange(of: immersive) { _, enabled in
             revealingTransport = false
             pointerAtTop = false
@@ -308,10 +322,10 @@ struct RootView: View {
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { revealHeader = false }
         }
-        .onChange(of: (model.mainWindowVisible && (model.showPlayer || model.playbackPanel == .lyrics)), initial: true) { _, visible in
+        .onChange(of: (model.mainWindowVisible && (model.stageQuery != nil || model.showPlayer || model.playbackPanel == .lyrics)), initial: true) { _, visible in
             model.player.lyricsVisible = visible
         }
-        .onChange(of: (model.mainWindowVisible && (!immersive || revealingTransport || voiceOver || model.playbackPanel != nil)), initial: true) { _, visible in
+        .onChange(of: (model.mainWindowVisible && model.stageQuery == nil && (!immersive || revealingTransport || voiceOver || model.playbackPanel != nil)), initial: true) { _, visible in
             model.player.waveformVisible = visible
         }
         .onChange(of: model.player.preferences.floatingLyrics) { _, _ in model.updateVisibility() }
@@ -1149,11 +1163,24 @@ struct RootView: View {
         pendingCommand = nil
         guard !model.isRestoringLibrary else { return }
         switch command {
+        case .search, .player, .queue, .closeStage, .playlist, .gallery: model.stageQuery = nil
+        default: break
+        }
+        switch command {
         case .search: model.showPlayer = false; model.searchFocusRequest += 1
         case .player: model.playbackPanel = nil; model.showPlayer = true
         case .queue: model.playbackPanel = .queue
         case .options: optionsOpen = true
         case .wall: wallOpen = true
+        case .stage(let query):
+            model.stageQuery = query
+            return
+        case .closeStage: break
+        case .filterList(let id, let query):
+            guard model.openedPlaylist?.id == id else { return }
+            if query.isEmpty { model.clearPlaylistFilters() }
+            else { model.playlistQuery = query; model.loadSection() }
+        case .filterGrid(let query): gridQuery = query
         case .gallery: galleryOpen = true
         case .recipe(let recipe): runSequence(recipe.input)
         case .sequence(let input): runSequence(input)

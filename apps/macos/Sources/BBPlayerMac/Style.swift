@@ -278,7 +278,13 @@ struct PlaybackColors: Equatable {
         return Color(hue: angle, saturation: dark ? 0.34 + 0.14 * intensity : 0.74, brightness: value)
     }
     var ink: Color { dark ? .black : .white }
-    var backdrop: Color { dark ? Color(white: 0.105) : Color(white: 0.985) }
+    var tinted = false
+    var backdrop: Color {
+        if tinted, hue.isFinite {
+            return Color(hue: hue - floor(hue), saturation: dark ? 0.21 : 0.045, brightness: dark ? 0.14 : 0.99)
+        }
+        return dark ? Color(white: 0.105) : Color(white: 0.985)
+    }
     var surface: Color { dark ? Color(white: 0.16) : Color(white: 0.945) }
     var selection: Color { accent.opacity(dark ? 0.19 : 0.11) }
 }

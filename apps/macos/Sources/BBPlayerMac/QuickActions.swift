@@ -35,6 +35,7 @@ struct QuickAction: Identifiable {
     enum Target {
         case parameter(PlaybackParameter)
         case options, wall, gallery, recipe(CommandRecipe), sequence(String)
+        case stage(String), closeStage, filterList(String, String), filterGrid(String)
         case queueTrack(QueueRow)
         case search, queue, player, playback, next, previous, mute, shuffle, repeatMode, sleep
         case insights, organize, settings(SettingsTopic), playlist(Playlist)
@@ -67,6 +68,11 @@ struct QuickAction: Identifiable {
     }
 
     var transient: Bool {
+        switch target {
+        case .filterList, .filterGrid, .closeStage: return true
+        case .stage(let query): return !query.isEmpty
+        default: break
+        }
         if case .sequence = target { return true }
         if case .parameter = target { return true }
         if case .queueTrack = target { return true }
@@ -89,8 +95,26 @@ struct QuickAction: Identifiable {
         }
     }
 
+    static func filterTerm(_ query: String) -> String? {
+        let parts = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.count == 2, ["筛选", "filter"].contains(parts[0].lowercased()) else { return nil }
+        let term = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? nil : term
+    }
+
     @MainActor static func results(_ query: String, model: AppModel, history: ActionHistory = ActionHistory()) -> [QuickAction] {
         let player = model.player
+        if let term = filterTerm(query) {
+            if model.stageQuery == nil && !model.showPlayer && model.playbackPanel == nil {
+                if let list = model.openedPlaylist, list.kind == "local" || model.showingDownloads {
+                    return [.init("筛选「" + list.title + "」中的歌曲 · " + term, "line.3.horizontal.decrease", "", .filterList(list.id, term))]
+                }
+                if model.section == .playlists && model.openedPlaylist == nil {
+                    return [.init("筛选歌单 · " + term, "line.3.horizontal.decrease", "", .filterGrid(term))]
+                }
+            }
+            return player.snapshot.queue.isEmpty ? [] : [.init("筛选播放队列 · " + term, "square.grid.2x2", "", .stage(term))]
+        }
         if query.contains(";") || query.contains("；") {
             guard let steps = CommandRecipe.parse(query, duration: player.duration) else { return [] }
             return [.init(steps.map(\.title).joined(separator: " → "), "bolt", "", .sequence(query))]
@@ -107,9 +131,18 @@ struct QuickAction: Identifiable {
         ]
         actions.append(.init("外观与快捷操作", "slider.horizontal.3", "预设 主题色 组合命令 右键菜单", .options))
         if !player.snapshot.queue.isEmpty {
+            if model.stageQuery != nil {
+                actions.insert(.init("退出沉浸拼贴", "arrow.down.right.and.arrow.up.left", "关闭", .closeStage), at: 0)
+            } else {
+                actions.append(.init("沉浸拼贴", "rectangle.expand.vertical", "全窗口 舞台 stage", .stage("")))
+            }
             actions.append(.init("队列拼贴", "square.grid.2x2", "队列封面 拼贴播放 gallery", .gallery))
         }
         actions.append(.init("封面墙", "square.grid.3x3", "海报墙", .wall))
+        if model.stageQuery == nil && !model.showPlayer && model.playbackPanel == nil,
+           let list = model.openedPlaylist, list.kind == "local" || model.showingDownloads, model.hasPlaylistFilters {
+            actions.insert(.init("清除当前歌单筛选", "xmark.circle", "", .filterList(list.id, "")), at: 0)
+        }
         for recipe in history.recipes ?? [] {
             actions.append(.init(recipe.name, "bolt", "组合命令", .recipe(recipe)))
         }
@@ -240,7 +273,7 @@ struct QuickActionPanel: View {
                 .onChange(of: index) { _, value in if actions.indices.contains(value) { proxy.scrollTo(actions[value].id) } }
             }
             Divider()
-            Text("音量 60   ·   倍速 1.25   ·   定时 30   ·   跳转 1:20")
+            Text("筛选 关键词   ·   音量 60   ·   倍速 1.25   ·   跳转 1:20")
                 .font(.caption).foregroundStyle(.secondary).padding(.top, 7)
             HStack {
                 Text("↑ ↓ 选择     ↩ 执行     Esc 关闭").foregroundStyle(.secondary)

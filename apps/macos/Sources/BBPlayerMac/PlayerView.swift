@@ -581,8 +581,9 @@ struct LyricScrollView: View {
                                 .buttonStyle(.borderless)
                                 .disabled(!player.canLoopLine(activeIndex))
                         }
-                        if following && interlude {
-                            Label("间奏", systemImage: "music.note").foregroundStyle(.secondary)
+                        if following, let seconds = player.lyrics.interludeSeconds(at: position) {
+                            Label("间奏 · \(seconds) 秒", systemImage: "music.note")
+                                .monospacedDigit().foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button(following ? "自由浏览" : "回到当前歌词") {
@@ -724,6 +725,8 @@ struct LyricScrollView: View {
                     }
             }
         }
+        .blur(radius: immersive && following && !reduceMotion && contrast == .standard && motion != .instant
+              ? min(1.25, Double(max(0, distance - 1)) * 0.45) : 0)
         .opacity(following ? LyricPresentation.rowOpacity(distance: distance, increasedContrast: contrast == .increased) : 1)
         .animation(reduceMotion || motion == .instant ? nil : .easeInOut(duration: motion == .glide ? 0.24 : 0.16), value: distance)
         .contentShape(Rectangle())
@@ -784,7 +787,21 @@ private struct LyricScrollObserver: NSViewRepresentable {
     func updateNSView(_ view: Anchor, context: Context) { view.onUserScroll = onUserScroll }
 }
 
+extension LyricDocument {
+    func interludeSeconds(at position: Double) -> Int? {
+        guard isInInterlude(at: position) else { return nil }
+        let next = (index(at: position) ?? -1) + 1
+        let remaining = ceil(lines[next].start - (position + offset))
+        return Int(exactly: remaining)
+    }
+}
+
 struct TimedText {
+    static func lift(progress: Double, count: Int) -> Double {
+        guard progress > 0, progress < 1, count > 0 else { return 0 }
+        return 1.6 * sin(.pi * (progress * Double(count)).truncatingRemainder(dividingBy: 1))
+    }
+
     let sung: String
     let current: String
     let upcoming: String
@@ -830,6 +847,7 @@ struct WordLine: View {
                     let parts = TimedText(word, at: time)
                     let sung = Text(parts.sung).foregroundColor(wordColor(1))
                     let current = Text(parts.current).foregroundColor(wordColor(1)).underline()
+                        .baselineOffset(TimedText.lift(progress: fraction, count: word.text.count))
                     let upcoming = Text(parts.upcoming).foregroundColor(wordColor(0))
                     return result + sung + current + upcoming
                 }

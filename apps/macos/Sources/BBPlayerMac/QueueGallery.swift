@@ -28,6 +28,11 @@ struct QueueGallerySearch: Equatable, Sendable {
 struct QueueGallery: View {
     let model: AppModel
     @State var query = ""
+    var expanded = false
+    var commands: (() -> Void)?
+    @Environment(\.playbackColors) private var colors
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var results: [Int] = []
     @State private var displayed: QueueGallerySearch?
     @State private var selection = 0
@@ -36,20 +41,55 @@ struct QueueGallery: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("queue-gallery-dense") private var dense = false
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if expanded {
+            GeometryReader { geometry in
+                let wide = geometry.size.width >= 900 && geometry.size.height >= 540
+                HStack(spacing: 28) {
+                    if wide {
+                        StagePlaying(model: model, side: min(geometry.size.width * 0.31, geometry.size.height * 0.50))
+                    }
+                    browser(showHeader: !wide, width: geometry.size.width * (wide ? 0.6 : 0.94))
+                }
+                .padding(22)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    colors.backdrop
+                    if !opaque && colors.tinted {
+                        LinearGradient(colors: [colors.accent.opacity(0.22), .clear, colors.accent.opacity(0.07)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .animation(reduced ? nil : .easeInOut(duration: 0.35), value: colors)
+                    }
+                }
+            }
+        } else {
+            browser(showHeader: true, width: 620).frame(width: 620, height: 464).padding(18)
+        }
+    }
+
+    private func browser(showHeader: Bool, width: CGFloat) -> some View {
         let player = model.player
         let request = QueueGallerySearch(queue: player.snapshot.queue, query: query)
-        VStack(spacing: 12) {
+        return VStack(spacing: 12) {
             HStack {
-                Text("队列拼贴").font(.title2.bold())
+                Text(expanded ? "沉浸拼贴" : "队列拼贴").font(.title2.bold()).fixedSize()
                 Text("\(results.count) / \(request.queue.count) 首").monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
+                if let commands {
+                    Button(action: commands) { Image(systemName: "command") }
+                        .keyboardShortcut("k", modifiers: .command).accessibilityLabel("命令面板")
+                }
+                if !expanded {
+                    Button("沉浸拼贴") { dismiss(); model.stageQuery = query }
+                }
                 Button(dense ? "大封面" : "紧凑排列") { dense.toggle() }
                 Button("定位当前", systemImage: "scope") { query = ""; locate += 1 }
                     .disabled(request.queue.isEmpty)
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(expanded ? "退出拼贴" : "关闭") {
+                    if expanded { model.stageQuery = nil } else { dismiss() }
+                }.keyboardShortcut(.cancelAction)
             }.buttonStyle(MDButtonStyle())
-            GalleryPlaying(model: model)
+            if showHeader { GalleryPlaying(model: model) }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("筛选队列中的歌曲、歌手或 BV 号", text: $query)
@@ -66,7 +106,7 @@ struct QueueGallery: View {
                 ContentUnavailableView(request.queue.isEmpty ? "播放队列为空" : "队列中没有匹配的歌曲",
                                        systemImage: "music.note.list")
             } else {
-                grid(request, current: player.snapshot.index)
+                grid(request, current: player.snapshot.index, width: width)
             }
             HStack(spacing: 12) {
                 if displayed == request, results.indices.contains(selection) {
@@ -81,8 +121,11 @@ struct QueueGallery: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize()
             }.frame(height: 18)
         }
-        .frame(width: 620, height: 464).padding(18)
-        .onAppear { searching = true }
+        .task {
+            // Allow the command sheet to finish restoring the window's first responder.
+            if expanded { try? await Task.sleep(for: .milliseconds(180)) }
+            if !Task.isCancelled { searching = true }
+        }
         .task(id: request) {
             if !request.query.isEmpty {
                 try? await Task.sleep(for: .milliseconds(110))
@@ -103,11 +146,11 @@ struct QueueGallery: View {
         }
     }
 
-    private func grid(_ request: QueueGallerySearch, current: Int) -> some View {
+    private func grid(_ request: QueueGallerySearch, current: Int, width: CGFloat) -> some View {
         let visible = results
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: dense ? 7 : 5), spacing: 12) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: max(3, Int(width / (dense ? 87 : 122)))), spacing: 12) {
                     ForEach(visible.indices, id: \.self) { i in
                         let index = visible[i]
                         let track = request.queue[index]
@@ -120,6 +163,11 @@ struct QueueGallery: View {
                         .id(i)
                     }
                 }.padding(4)
+            }
+            .onChange(of: current) {
+                guard expanded, query.isEmpty, let i = visible.firstIndex(of: current) else { return }
+                selection = i
+                proxy.scrollTo(i, anchor: .center)
             }
             .onChange(of: locate) {
                 selection = results.firstIndex(of: current) ?? 0
@@ -139,7 +187,7 @@ struct QueueGallery: View {
               let index = request.destination(offset, in: results, live: player.snapshot.queue) else { return }
         if index != player.snapshot.index { player.skip(to: index) }
         else if !player.isPlaying && !player.isLoading { player.toggle() }
-        dismiss()
+        if expanded { selection = offset } else { dismiss() }
     }
 }
 
@@ -208,5 +256,54 @@ private struct GalleryPlaying: View {
         if !player.awaitingInitialPlayback, let i = player.lyrics.index(at: position),
            !player.lyrics.isInInterlude(at: position) { return player.lyrics.lines[i].text }
         return track.artist
+    }
+}
+
+private struct StagePlaying: View {
+    let model: AppModel
+    let side: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.playbackColors) private var colors
+
+    var body: some View {
+        let player = model.player
+        let track = player.currentTrack
+        let position = player.position + player.preferences.lyricOffset
+        VStack(spacing: 14) {
+            Artwork(url: track?.coverURL, radius: 20, seed: track?.id)
+                .frame(width: side, height: side)
+                .shadow(color: colors.accent.opacity(0.24), radius: 18, y: 10)
+                .id(track?.id).transition(.opacity)
+                .animation(reduced ? nil : .easeInOut(duration: 0.24), value: track?.id)
+            VStack(spacing: 5) {
+                Text(track?.title ?? "队列为空").font(.title2.bold())
+                Text(track?.artist ?? "").foregroundStyle(.secondary)
+            }.lineLimit(1)
+            Group {
+                if player.awaitingInitialPlayback {
+                    Text("正在准备播放")
+                } else if let seconds = player.lyrics.interludeSeconds(at: position) {
+                    Text("间奏 · \(seconds) 秒").monospacedDigit()
+                } else if let index = player.lyrics.index(at: position) {
+                    let line = player.lyrics.lines[index]
+                    WordLine(line: line, active: true, moving: model.mainWindowVisible && player.isPlaying && !reduced) {
+                        player.renderPosition + player.lyrics.offset + player.preferences.lyricOffset
+                    }.id(line.id).transition(.opacity)
+                } else {
+                    Text(MD.time(player.position)).monospacedDigit()
+                }
+            }
+            .font(.title3.weight(.semibold)).foregroundStyle(colors.accent)
+            .multilineTextAlignment(.center).lineLimit(2).frame(height: 50)
+            .animation(reduced ? nil : .easeInOut(duration: 0.18), value: player.lyrics.index(at: position))
+            HStack(spacing: 24) {
+                Button { player.previous() } label: { Image(systemName: "backward.fill") }.accessibilityLabel("上一首")
+                Button { player.toggle() } label: {
+                    Image(systemName: player.isPlaybackRequested ? "pause.fill" : "play.fill")
+                        .frame(width: 44, height: 44).foregroundStyle(colors.ink).background(colors.accent, in: Circle())
+                }.accessibilityLabel(player.isPlaybackRequested ? "暂停" : "播放")
+                Button { player.next() } label: { Image(systemName: "forward.fill") }.accessibilityLabel("下一首")
+            }.buttonStyle(.plain).font(.title2).disabled(track == nil)
+        }.frame(width: side)
     }
 }
