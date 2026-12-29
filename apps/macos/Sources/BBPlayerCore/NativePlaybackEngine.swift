@@ -24,12 +24,57 @@ import AppKit
     public private(set) var waveform: [Float] = []
     public private(set) var loopingLine: Int?
     private var loopRange: Range<Double>?
+    public private(set) var practice = TrackPractice()
+    public private(set) var pointA: Double?
+    public var pointB: Double? { loopingLine == nil ? loopRange?.upperBound : nil }
+
+    private func readPractice() {
+        guard let id = currentTrack?.id else { practice = TrackPractice(); return }
+        practice = (try? database.state(TrackPractice.self, key: "practice-" + id)) ?? TrackPractice()
+    }
+
+    public func updatePractice(_ value: TrackPractice) {
+        guard let id = currentTrack?.id, !hasShutdown, !libraryWritesSuspended,
+              (0...1).contains(value.volume) else { return }
+        do {
+            try database.saveState(value, key: "practice-" + id)
+            practice = value
+            player.volume = playbackVolume
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private var playbackVolume: Float {
+        Float(min(1, max(0, preferences.volume)) * min(1, max(0, practice.volume))) * (preferences.normalization ? normalizationGain : 1)
+    }
+
+    public var canMarkA: Bool { player.currentItem?.status == .readyToPlay }
+
+    public func markA() {
+        guard canMarkA else { return }
+        clearLineLoop()
+        pointA = position
+    }
+
+    public var canMarkB: Bool {
+        guard let pointA else { return false }
+        return TrackPractice.range(start: pointA, end: position, duration: duration) != nil
+    }
+
+    public func markB() {
+        guard let pointA, let item = player.currentItem,
+              let range = TrackPractice.range(start: pointA, end: position, duration: duration) else { return }
+        pauseAtTrackEnd = false
+        loopRange = range
+        seek(to: pointA)
+        item.forwardPlaybackEndTime = CMTime(seconds: range.upperBound, preferredTimescale: 1000)
+        play()
+    }
     public private(set) var lyrics = LyricDocument()
     public private(set) var sleepEnd: Date?
     public private(set) var pauseAtTrackEnd = false
     public var hasSleepTimer: Bool { pauseAtTrackEnd || sleepEnd != nil }
     public var canPauseAtTrackEnd: Bool { currentTrack != nil && previewSnapshot == nil }
-    public var preferences = PlayerPreferences() { didSet { if oldValue.lyricOffset != preferences.lyricOffset { clearLineLoop() }; applyPreferences() } }
+    public var preferences = PlayerPreferences() { didSet { if loopingLine != nil && oldValue.lyricOffset != preferences.lyricOffset { clearLineLoop() }; applyPreferences() } }
     public var visualizerVisible = false { didSet { if oldValue != visualizerVisible { updateSpectrumDemand() } } }
     public var waveformVisible = false { didSet { if oldValue != waveformVisible { updateSpectrumDemand() } } }
     public var lyricsVisible = false { didSet { if oldValue != lyricsVisible { updateSpectrumDemand() } } }
@@ -135,6 +180,7 @@ import AppKit
             preferences = (try? database.state(PlayerPreferences.self, key: "preferences")) ?? PlayerPreferences()
             position = snapshot.position; duration = currentTrack?.duration ?? 0
         }
+        readPractice()
         player.automaticallyWaitsToMinimizeStalling = false
         observation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
@@ -359,16 +405,18 @@ import AppKit
     public func endPreview() {
         guard let (original, wasPlaying) = previewSnapshot else { return }
         previewSnapshot = nil; stop(); snapshot = original; position = original.position; duration = currentTrack?.duration ?? 0
+        readPractice()
         lyrics = previewLyrics ?? LyricDocument(); previewLyrics = nil; chapters = []
         if wasPlaying { play() }
     }
     public func setLyrics(_ document: LyricDocument) {
-        clearLineLoop()
+        if loopingLine != nil { clearLineLoop() }
         lyrics = document
     }
 
     public func clearLineLoop() {
-        guard loopingLine != nil else { return }
+        pointA = nil
+        guard loopRange != nil else { return }
         player.currentItem?.forwardPlaybackEndTime = .invalid
         loopRange = nil
         loopingLine = nil
@@ -383,6 +431,7 @@ import AppKit
               let range = lyrics.loopRange(at: index, globalOffset: preferences.lyricOffset, duration: duration) else { return }
         pauseAtTrackEnd = false
         loopRange = range
+        pointA = nil
         loopingLine = index
         item.forwardPlaybackEndTime = CMTime(seconds: range.upperBound, preferredTimescale: 1000)
         seek(to: range.lowerBound)
@@ -417,6 +466,7 @@ import AppKit
         guard libraryWritesSuspended, !hasShutdown else { return }
         stop(); snapshot = PlaybackSnapshot(); position = 0; duration = 0
         lyrics = LyricDocument(); chapters = []
+        practice = TrackPractice()
         preferences = restored
         libraryWritesSuspended = false
         applyPreferences()
@@ -444,6 +494,7 @@ import AppKit
         let savedRecovery = recovery
         stop(); if recovering { recovery = savedRecovery; recovery.restartAttempt() }
         wantsPlayback = autoplay; refreshedSource = refresh; snapshot.index = index; snapshot.position = requestedPosition ?? 0; position = requestedPosition ?? 0; errorMessage = nil; isLoading = true
+        readPractice()
         duration = track.duration.isFinite ? max(0, track.duration) : 0
         chapters = []
         sourceIsLocal = track.source == "local"
@@ -499,7 +550,7 @@ import AppKit
                     }
                 }
                 normalizationGain = Loudness.gain(measured: source.measuredLoudness, target: source.targetLoudness ?? -14)
-                player.volume = Float(preferences.volume) * (preferences.normalization ? normalizationGain : 1)
+                player.volume = playbackVolume
                 player.replaceCurrentItem(with: item)
                 loadedTrackID = source.track.id; chapters = source.chapters; streamInfo = source.streamInfo
                 duration = source.track.duration
@@ -701,7 +752,7 @@ import AppKit
         if configuredQuality != quality {
             configuredQuality = quality; aacFallbackTrack = nil; cancelPrefetch(reset: true)
         }
-        player.volume = Float(max(0, min(1, preferences.volume))) * (preferences.normalization ? normalizationGain : 1)
+        player.volume = playbackVolume
         updateSpectrumDemand()
         if !libraryWritesSuspended, !hasShutdown { try? database.saveState(preferences, key: "preferences") }
         if preferences.prefetchNextTrack == false || preferences.cacheLimit == 0 { cancelPrefetch(reset: true) }

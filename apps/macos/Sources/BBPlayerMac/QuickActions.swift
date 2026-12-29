@@ -34,6 +34,7 @@ enum SettingsTopic: String, CaseIterable {
 struct QuickAction: Identifiable {
     enum Target {
         case parameter(PlaybackParameter)
+        case options, wall, recipe(CommandRecipe), sequence(String)
         case queueTrack(QueueRow)
         case search, queue, player, playback, next, previous, mute, shuffle, repeatMode, sleep
         case insights, organize, settings(SettingsTopic), playlist(Playlist)
@@ -46,6 +47,7 @@ struct QuickAction: Identifiable {
         switch target {
         case .queueTrack(let row): return "queue-row-\(row.index)"
         case .playlist(let playlist): return "playlist-" + playlist.id
+        case .recipe(let item): return item.id.uuidString
         case .mute: return "mute"
         case .playback: return "playback"
         case .sleep: return "sleep"
@@ -65,6 +67,7 @@ struct QuickAction: Identifiable {
     }
 
     var transient: Bool {
+        if case .sequence = target { return true }
         if case .parameter = target { return true }
         if case .queueTrack = target { return true }
         return false
@@ -88,6 +91,10 @@ struct QuickAction: Identifiable {
 
     @MainActor static func results(_ query: String, model: AppModel, history: ActionHistory = ActionHistory()) -> [QuickAction] {
         let player = model.player
+        if query.contains(";") || query.contains("；") {
+            guard let steps = CommandRecipe.parse(query, duration: player.duration) else { return [] }
+            return [.init(steps.map(\.title).joined(separator: " → "), "bolt", "", .sequence(query))]
+        }
         if let parameter = PlaybackParameter.parse(query, duration: player.duration) {
             return [.init(parameter.title, "slider.horizontal.3", "", .parameter(parameter))]
         }
@@ -98,6 +105,11 @@ struct QuickAction: Identifiable {
             QuickAction("播放队列", "list.bullet", "queue 列表", .queue),
             QuickAction("正在播放", "music.note", "播放详情 播放页 封面", .player)
         ]
+        actions.append(.init("外观与快捷操作", "slider.horizontal.3", "预设 主题色 组合命令 右键菜单", .options))
+        actions.append(.init("封面墙", "square.grid.3x3", "海报墙", .wall))
+        for recipe in history.recipes ?? [] {
+            actions.append(.init(recipe.name, "bolt", "组合命令", .recipe(recipe)))
+        }
         if !model.localPlaylists.isEmpty {
             actions.append(.init("批量整理歌单", "folder", "置顶 文件夹 移动 管理", .organize))
         }
@@ -177,6 +189,8 @@ struct QuickActionPanel: View {
                 TextField("搜索命令、歌单，或输入「队列 关键词」", text: $query)
                     .textFieldStyle(.plain).font(.title3).focused($focused)
                     .onSubmit { if actions.indices.contains(index) { run(actions[index]) } }
+                Button { select(.options) } label: { Image(systemName: "slider.horizontal.3") }
+                    .buttonStyle(.plain).help("外观与快捷操作").accessibilityLabel("外观与快捷操作")
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Divider()
@@ -188,7 +202,7 @@ struct QuickActionPanel: View {
                                 Button { run(action) } label: {
                                     HStack {
                                         Image(systemName: action.symbol).frame(width: 24)
-                                        Text(action.title).lineLimit(1)
+                                        Text(action.title).lineLimit(action.transient ? 2 : 1).help(action.title)
                                         if let alias = history.aliases?[action.id] {
                                             Text(alias).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                         }
@@ -214,7 +228,8 @@ struct QuickActionPanel: View {
                 }
                 .overlay {
                     if actions.isEmpty {
-                        ContentUnavailableView(QuickAction.queueTerm(query) == nil ? "没有匹配的操作" : "队列中没有匹配的歌曲",
+                        ContentUnavailableView(query.contains(";") || query.contains("；") ? "请检查组合命令和参数" :
+                                               (QuickAction.queueTerm(query) == nil ? "没有匹配的操作" : "队列中没有匹配的歌曲"),
                                                systemImage: "magnifyingglass")
                     }
                 }

@@ -642,6 +642,7 @@ struct SourceCandidateList: View {
 }
 
 struct SelectableTrackList: View {
+    private var menuOptions = TrackMenuOptions()
     @Bindable var model: AppModel
     let tracks: [Track]
     var selectionScope = ""
@@ -777,18 +778,18 @@ struct SelectableTrackList: View {
             if selected.count == 1, let track = selected.first {
                 Button("播放") { play(track) }
             }
-            Button("下一首播放") {
+            if menuOptions.next { Button("下一首播放") {
                 if model.player.snapshot.queue.isEmpty { model.player.setQueue(selected) }
                 else { for track in selected.reversed() { model.player.enqueue(track, next: true) } }
-            }
-            Button("加入播放队列") { model.player.enqueue(selected) }
+            } }
+            if menuOptions.queue { Button("加入播放队列") { model.player.enqueue(selected) } }
             Menu("添加到歌单") {
                 ForEach(model.localPlaylists) { playlist in
                     Button(playlist.title) { model.add(selected, to: playlist) }
                 }
             }.disabled(model.localPlaylists.isEmpty)
             let downloadable = selected.filter { $0.source == "bilibili" }
-            if !downloadable.isEmpty && !model.showingDownloads {
+            if menuOptions.download && !downloadable.isEmpty && !model.showingDownloads {
                 Button("下载离线音频") { model.download(downloadable) }
             }
             if selected.count == 1, let track = selected.first { trackActions(track) }
@@ -802,7 +803,7 @@ struct SelectableTrackList: View {
                 do { try model.database.setLiked(!liked, track: track) }
                 catch { model.message = error.localizedDescription }
             }
-            Button("展开分 P") { model.expandPages(track) }
+            if menuOptions.pages { Button("展开分 P") { model.expandPages(track) } }
             if let song = try? model.database.songIdentity(sourceID: track.id) {
                 Button("替换音乐来源…") { replacement = TrackReplacement(id: song.id, track: track) }
             }
@@ -980,6 +981,7 @@ private struct MusicListRow<Actions: View>: View {
 }
 
 struct TrackRow: View {
+    private var menuOptions = TrackMenuOptions()
     @Bindable var model: AppModel
     let track: Track
     let index: Int
@@ -995,17 +997,17 @@ struct TrackRow: View {
     private func move(in playlist: Playlist, forward: Bool) { do { try model.database.moveTrack(track.id, in: playlist.id, forward: forward); model.loadSection() } catch { model.message = error.localizedDescription } }
     @ViewBuilder private var actions: some View {
         Button("播放") { model.play(track) }
-        Button("下一首播放") { model.player.enqueue(track, next: true) }
-        Button("加入播放队列") { model.player.enqueue(track) }
+        if menuOptions.next { Button("下一首播放") { model.player.enqueue(track, next: true) } }
+        if menuOptions.queue { Button("加入播放队列") { model.player.enqueue(track) } }
         Menu("添加到歌单") { ForEach(model.localPlaylists) { playlist in Button(playlist.title) { model.add(track, to: playlist) } } }
         if track.source == "bilibili" {
-            Button("下载离线音频") { model.download([track]) }
+            if menuOptions.download { Button("下载离线音频") { model.download([track]) } }
             let liked = (try? model.database.isLiked(trackID: track.id)) ?? false
             Button(liked ? "取消喜欢" : "标记喜欢") {
                 do { try model.database.setLiked(!liked, track: track) }
                 catch { model.message = error.localizedDescription }
             }
-            Button("展开分 P") { model.expandPages(track) }
+            if menuOptions.pages { Button("展开分 P") { model.expandPages(track) } }
         } else if track.source == "local" { Button("重新关联原文件…") { model.chooseLocalAudio(relinking: track) } }
         if track.source == "bilibili", let song = try? model.database.songIdentity(sourceID: track.id) {
             Button("替换音乐来源…") { replacementSongID = song.id }

@@ -9,10 +9,14 @@ struct RootView: View {
     @FocusState private var searchFocused: Bool
     @FocusState private var panelFocus: PlaybackPanel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
+    @AppStorage("accent-hue") private var accentHue = -1.0
+    private var colors: PlaybackColors { PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark) }
     @State private var sidebarVisible: Bool
     @Environment(\.openSettings) private var openSettings
     @State private var showingCommands = false
+    @State private var optionsOpen = false
+    @State private var wallOpen = false
+    @State private var practiceOpen = false
     @State private var pendingCommand: QuickAction.Target?
     @State private var organizing = false
     @AppStorage(HomeLayout.key) private var homeLayoutData = Data()
@@ -206,6 +210,8 @@ struct RootView: View {
                 showingCommands = false
             }
         }
+        .sheet(isPresented: $optionsOpen) { ShortcutOptions(model: model) }
+        .sheet(isPresented: $wallOpen) { CoverWall(model: model) }
         .sheet(isPresented: $editingHome) { HomeLayoutEditor(data: $homeLayoutData) }
         .sheet(isPresented: $showMix) { ListeningMix(model: model) }
         .sheet(isPresented: $organizing) { PlaylistOrganizer(model: model) }
@@ -496,6 +502,8 @@ struct RootView: View {
                     }
                 } else if model.section == .playlists || model.section == .home {
                     if model.section == .home {
+                        Button { wallOpen = true } label: { ToolIcon(symbol: "square.grid.3x3") }
+                            .accessibilityLabel("封面墙").help("封面墙")
                         Button { editingHome = true } label: { Label("首页布局", systemImage: "slider.horizontal.3") }
                     } else {
                         Menu {
@@ -1060,6 +1068,10 @@ struct RootView: View {
             .help(immersive ? "退出沉浸模式" : "沉浸模式")
             .accessibilityLabel(immersive ? "退出沉浸模式" : "沉浸模式")
             .keyboardShortcut("i", modifiers: [.command, .shift])
+            Button { practiceOpen.toggle() } label: { ToolIcon(symbol: "bookmark") }
+                .accessibilityLabel("区间循环与书签").help("区间循环与书签")
+                .disabled(model.player.currentTrack == nil)
+                .popover(isPresented: $practiceOpen) { PracticePanel(player: model.player) }
             PlayerAppearanceMenu(model: model)
             DanmakuControls().fixedSize()
         }
@@ -1106,6 +1118,26 @@ struct RootView: View {
         }.background(colors.backdrop).onExitCommand { closePanel(item) }
     }
 
+    private func runSequence(_ input: String) {
+        guard let steps = CommandRecipe.parse(input, duration: model.player.duration) else {
+            model.message = "请检查组合命令和歌曲时长，未执行任何步骤。"
+            return
+        }
+        for step in steps { applyParameter(step) }
+        model.notice = steps.map(\.title).joined(separator: " → ")
+    }
+
+    private func applyParameter(_ parameter: PlaybackParameter) {
+        switch parameter {
+        case .volume(let value): model.adjustVolume(by: Double(value) / 100 - model.player.preferences.volume)
+        case .rate(let value): model.player.setRate(value)
+        case .sleep(let value): model.player.setSleepTimer(minutes: value == 0 ? nil : Double(value))
+        case .seek(let value):
+            guard Double(value) < model.player.duration else { return }
+            model.player.seek(to: Double(value))
+        }
+    }
+
     private func runPendingCommand() {
         guard let command = pendingCommand else { return }
         pendingCommand = nil
@@ -1114,15 +1146,12 @@ struct RootView: View {
         case .search: model.showPlayer = false; model.searchFocusRequest += 1
         case .player: model.playbackPanel = nil; model.showPlayer = true
         case .queue: model.playbackPanel = .queue
+        case .options: optionsOpen = true
+        case .wall: wallOpen = true
+        case .recipe(let recipe): runSequence(recipe.input)
+        case .sequence(let input): runSequence(input)
         case .parameter(let parameter):
-            switch parameter {
-            case .volume(let value): model.adjustVolume(by: Double(value) / 100 - model.player.preferences.volume)
-            case .rate(let value): model.player.setRate(value)
-            case .sleep(let value): model.player.setSleepTimer(minutes: value == 0 ? nil : Double(value))
-            case .seek(let value):
-                guard Double(value) < model.player.duration else { return }
-                model.player.seek(to: Double(value))
-            }
+            applyParameter(parameter)
             model.notice = parameter.title
         case .queueTrack(let row):
             let queue = model.player.snapshot.queue

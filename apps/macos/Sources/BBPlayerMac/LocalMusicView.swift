@@ -7,6 +7,7 @@ struct LocalMusicView: View {
     @State private var failure: String?
     @State private var query = ""
     @State private var editing: Track?
+    @State private var reviewing = false
     private var filtered: [Track] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return tracks.filter { term.isEmpty || ($0.title + " " + $0.artist).localizedCaseInsensitiveContains(term) }
@@ -33,6 +34,7 @@ struct LocalMusicView: View {
                 HStack {
                     Text("\(tracks.count) 首").foregroundStyle(.secondary)
                     Spacer()
+                    Button("曲库检查") { reviewing = true }
                     MusicSearchField(placeholder: "筛选本地歌曲", text: $query).frame(maxWidth: 210)
                     Button(action: { model.chooseLocalAudio() }) { Label("添加", systemImage: "plus") }
                         .buttonStyle(MDButtonStyle(prominent: true))
@@ -51,6 +53,7 @@ struct LocalMusicView: View {
                 }
             }
         }
+        .sheet(isPresented: $reviewing) { LocalReviewPanel(model: model, tracks: tracks) }
         .sheet(item: $editing) { track in LocalAudioMetadataEditor(model: model, track: track) }
         .task(id: model.localFilesRevision) { reload() }
     }

@@ -80,7 +80,8 @@ struct CompactPlayerView: View {
     let setExpanded: (Bool) -> Void
     @State private var expanded = false
     @Environment(\.colorScheme) private var scheme
-    private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
+    @AppStorage("accent-hue") private var accentHue = -1.0
+    private var colors: PlaybackColors { PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark) }
 
     var body: some View {
         let player = model.player

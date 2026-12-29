@@ -4,6 +4,7 @@ struct ActionHistory: Codable {
     static let key = "quick-action-history-v1"
     var uses: [String] = []
     var pins: [String] = []
+    var recipes: [CommandRecipe]?
     var aliases: [String: String]?
 
     func recent(from actions: [QuickAction]) -> [QuickAction] {

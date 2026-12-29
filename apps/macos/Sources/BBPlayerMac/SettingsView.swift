@@ -7,7 +7,8 @@ struct SettingsView: View {
     @State private var showAccount = false
     @AppStorage(MacUpdates.checkOnLaunchKey) private var checkForUpdatesOnLaunch = true
     @Environment(\.colorScheme) private var scheme
-    private var colors: PlaybackColors { PlaybackColors(hue: model.playbackHue, dark: scheme == .dark) }
+    @AppStorage("accent-hue") private var accentHue = -1.0
+    private var colors: PlaybackColors { PlaybackColors(hue: accentHue < 0 ? model.playbackHue : accentHue, dark: scheme == .dark) }
     @AppStorage("lyrics-character-highlight") private var characterHighlight = true
     @AppStorage("playback-disc-artwork") private var disc = false
     @AppStorage("playback-plain-background") private var plain = false
