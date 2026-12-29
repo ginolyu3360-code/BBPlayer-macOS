@@ -119,7 +119,9 @@ struct QuickAction: Identifiable {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var scored: [(level: Int, rank: Int, index: Int)] = []
         for (index, action) in actions.enumerated() {
-            guard let level = ActionHistory.matchLevel(term, title: action.title, aliases: action.keywords) else { continue }
+            let alias = history.aliases?[action.id] ?? ""
+            let exactAlias = !term.isEmpty && alias.localizedCaseInsensitiveCompare(term) == .orderedSame
+            guard let level = exactAlias ? -1 : ActionHistory.matchLevel(term, title: action.title, aliases: action.keywords + " " + alias) else { continue }
             scored.append((level, history.rank(action.id), index))
         }
         return scored.sorted {
@@ -135,6 +137,7 @@ struct QuickActionPanel: View {
     let select: (QuickAction.Target) -> Void
     @State private var query = ""
     @State private var index = 0
+    @State private var editingAlias: QuickAction?
     @AppStorage(ActionHistory.key) private var historyData = Data()
 
     private func update(_ change: (inout ActionHistory) -> Void) {
@@ -186,6 +189,9 @@ struct QuickActionPanel: View {
                                     HStack {
                                         Image(systemName: action.symbol).frame(width: 24)
                                         Text(action.title).lineLimit(1)
+                                        if let alias = history.aliases?[action.id] {
+                                            Text(alias).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
                                         Spacer()
                                         if let badge = history.badge(action.id) {
                                             Text(badge).font(.caption).foregroundStyle(.secondary)
@@ -194,6 +200,9 @@ struct QuickActionPanel: View {
                                     }.padding(9).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                                 if !action.transient {
+                                    Button { editingAlias = action } label: {
+                                        Image(systemName: "pencil").frame(width: 22, height: 26)
+                                    }.buttonStyle(.plain).help("编辑别名").accessibilityLabel("编辑别名" + action.title)
                                     pinButton(action, history: history)
                                 }
                             }
@@ -227,6 +236,9 @@ struct QuickActionPanel: View {
             }.font(.caption).padding(12)
         }
         .frame(width: 510, height: 398)
+        .sheet(item: $editingAlias, onDismiss: { focused = true; index = 0 }) { action in
+            ActionAliasEditor(action: action, data: $historyData)
+        }
         .onAppear { focused = true }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
             guard !actions.isEmpty, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
@@ -241,6 +253,7 @@ enum PlaylistBatchAction {
 }
 
 struct PlaylistOrganizer: View {
+    @State private var comparisonLists: [Playlist] = []
     let model: AppModel
     @State private var selected: Set<String> = []
     @State private var query = ""
@@ -283,6 +296,9 @@ struct PlaylistOrganizer: View {
             HStack {
                 Button("置顶") { apply(.pin(true)) }
                 Button("取消置顶") { apply(.pin(false)) }
+                Button("查重与编辑") {
+                    comparisonLists = model.localPlaylists.filter { selected.contains($0.id) && $0.kind == "local" }
+                }
                 Spacer()
                 Menu("移动到") {
                     Button("未分组") { apply(.move(nil)) }
@@ -290,6 +306,12 @@ struct PlaylistOrganizer: View {
                 }.frame(width: 150)
             }.disabled(selected.isEmpty)
         }.padding(20).frame(width: 510, height: 460)
+        .sheet(isPresented: Binding(get: { !comparisonLists.isEmpty }, set: { if !$0 { comparisonLists = [] } })) {
+            PlaylistComparisonView(model: model, lists: comparisonLists) {
+                comparisonLists = []
+                selected = []
+            }
+        }
         .onChange(of: model.localPlaylists) { _, lists in selected.formIntersection(lists.map(\.id)) }
     }
 
@@ -299,6 +321,8 @@ struct PlaylistOrganizer: View {
 }
 
 struct PlayerAppearanceMenu: View {
+    @AppStorage("player-cover-percent") private var coverPercent = 49
+    @AppStorage("player-background-blur") private var blur = 0
     @Bindable var model: AppModel
     @AppStorage("lyrics-character-highlight") private var characterHighlight = true
     @AppStorage("playback-disc-artwork") private var disc = false
@@ -307,6 +331,28 @@ struct PlayerAppearanceMenu: View {
 
     var body: some View {
         Menu {
+            Picker("宽屏布局", selection: $coverPercent) {
+                Text("歌词优先").tag(38)
+                Text("均衡").tag(49)
+                Text("封面优先").tag(56)
+            }.pickerStyle(.menu)
+            Picker("歌词对齐", selection: Binding(
+                get: { model.player.preferences.lyricPresentation?.alignment ?? .leading },
+                set: { value in
+                    var presentation = model.player.preferences.lyricPresentation ?? LyricPresentation()
+                    presentation.alignment = value
+                    model.player.preferences.lyricPresentation = presentation
+                })) {
+                Text("左对齐").tag(LyricPresentation.Alignment.leading)
+                Text("居中").tag(LyricPresentation.Alignment.center)
+                Text("右对齐").tag(LyricPresentation.Alignment.trailing)
+            }.pickerStyle(.menu)
+            Picker("背景封面模糊", selection: $blur) {
+                Text("不叠加封面").tag(0)
+                Text("轻柔").tag(12)
+                Text("朦胧").tag(32)
+                Text("深度模糊").tag(60)
+            }.pickerStyle(.menu).disabled(plain)
             LyricFocusPicker()
             LyricMotionPicker()
             Toggle("逐字高亮", isOn: $characterHighlight)

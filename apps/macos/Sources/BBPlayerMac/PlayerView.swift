@@ -18,6 +18,7 @@ extension PlaybackSnapshot {
 struct PlayerView: View {
     @Bindable var model: AppModel
     var immersive = false
+    @AppStorage("player-cover-percent") private var coverPercent = 49
     @State private var showPlaybackStatus = false
     @Environment(\.isFocused) private var focused
     @State private var idle = false
@@ -88,7 +89,8 @@ struct PlayerView: View {
         let inset: CGFloat = size.width < 470 ? 12 : (immersive ? 36 : 24)
         let gap: CGFloat = wide ? (immersive ? 42 : 28) : (compact ? 6 : 14)
         let width = max(1, size.width - inset * 2)
-        let column = min(immersive ? 500 : 430, (width - gap) * 0.49)
+        let ratio = hasLyrics ? CGFloat(min(56, max(38, coverPercent))) / 100 : 0.49
+        let column = min(immersive ? 540 : 450, (width - gap) * ratio)
         let coverSide: CGFloat
         if wide && !hasLyrics {
             coverSide = min(column, size.height - 38)
@@ -1150,6 +1152,7 @@ private struct PlaybackBackdrop: View {
     let url: URL?
     let animated: Bool
     let immersive: Bool
+    @AppStorage("player-background-blur") private var blur = 0
     @State private var wash: ArtworkWash?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
@@ -1164,6 +1167,11 @@ private struct PlaybackBackdrop: View {
             ZStack {
                 colors.backdrop
                 if !reduceTransparency {
+                    if blur > 0, let url {
+                        Artwork(url: url, radius: 0)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped().blur(radius: CGFloat(blur)).opacity(contrast == .increased ? 0.08 : 0.21)
+                    }
                     let points = [UnitPoint(x: 0.19, y: 0.23), UnitPoint(x: 0.58, y: 0.04),
                                   UnitPoint(x: 0.07, y: 0.92), UnitPoint(x: 0.91, y: 0.74)]
                     let weights = [1.0, 0.73, 0.76, 0.59]

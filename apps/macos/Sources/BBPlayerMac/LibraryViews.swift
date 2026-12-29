@@ -342,6 +342,12 @@ struct DownloadsView: View {
     private func label(_ status: DownloadStatus) -> String { switch status { case .queued: "等待下载"; case .downloading: "正在下载"; case .paused: "已暂停"; case .completed: "可离线播放"; case .failed: "下载失败" } }
 }
 struct HistoryView: View {
+    @State private var query = ""
+    private func changeDay(_ delta: Int) {
+        if let day = Calendar.current.date(byAdding: .day, value: delta, to: model.historyDate ?? Date()) {
+            model.selectHistoryDate(day)
+        }
+    }
     @Bindable var model: AppModel
     @State private var showAnnualListening = false
     @State private var showMix = false
@@ -370,10 +376,17 @@ struct HistoryView: View {
                 HStack {
                     Text(model.historyDate.map { $0.formatted(date: .abbreviated, time: .omitted) + " · 收听明细" } ?? "最近播放").font(.title3.bold())
                     Spacer()
+                    Button { changeDay(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("前一天")
                     DatePicker("查看日期", selection: Binding(get: { model.historyDate ?? Date() }, set: { model.selectHistoryDate($0) }), displayedComponents: .date).labelsHidden().frame(width: 140)
+                    Button { changeDay(1) } label: { Image(systemName: "chevron.right") }
+                        .accessibilityLabel("后一天").disabled(model.historyDate.map { Calendar.current.startOfDay(for: $0) >= Calendar.current.startOfDay(for: Date()) } ?? true)
                     if model.historyDate != nil { Button("返回最近播放") { model.selectHistoryDate(nil) } }
                 }
-                if model.historyDate != nil {
+                MusicSearchField(placeholder: model.historyDate == nil ? "搜索全部历史 · 歌名、歌手或 BV 号" : "搜索当天记录", text: $query)
+                let searching = query.contains { !$0.isWhitespace }
+                if searching {
+                    HistoryMatches(model: model, date: model.historyDate, query: query).id(model.historyDate)
+                } else if model.historyDate != nil {
                     if model.historyEvents.isEmpty && !model.busy { Text("这一天还没有收听记录。").foregroundStyle(.secondary) }
                     LazyVStack(alignment: .leading, spacing: 12) { ForEach(model.historyEvents) { event in
                         HStack {
@@ -382,12 +395,15 @@ struct HistoryView: View {
                             Spacer()
                             Text("收听 \(Int(event.seconds / 60)) 分 \(Int(event.seconds) % 60) 秒").font(.caption)
                             Button("播放") { model.player.setQueue([event.track]) }
+                            Button("加入队列") {
+                                model.notice = model.player.enqueue([event.track]) > 0 ? "已加入队列" : "歌曲已在队列中"
+                            }
                         }
                     } }
                 } else {
                     LazyVStack { ForEach(Array(model.tracks.enumerated()), id: \.element.id) { index, track in TrackRow(model: model, track: track, index: index + 1) } }
                 }
-                if model.hasMore {
+                if model.hasMore && !searching {
                     HStack {
                         if let error = model.paginationError {
                             Label("后续记录加载失败", systemImage: "exclamationmark.circle")

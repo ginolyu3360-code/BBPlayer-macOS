@@ -159,6 +159,12 @@ struct RootView: View {
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
+                ActionShortcuts(model: model) { command in
+                    pendingCommand = command
+                    runPendingCommand()
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button { showingCommands = true } label: { Image(systemName: "command") }
                     .keyboardShortcut("k", modifiers: .command)
                     .help("命令面板 ⌘K").accessibilityLabel("命令面板")

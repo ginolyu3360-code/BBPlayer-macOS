@@ -288,6 +288,24 @@ public final class LibraryDatabase: LibraryRepository, @unchecked Sendable {
             ON CONFLICT(playlist_id,song_id) \(conflict)
             """, arguments: [playlistID, date, sourceID])
     }
+    public func prefixPlaylistTitles(_ lists: [Playlist], prefix: String) throws {
+        guard !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        try pool.write { db in
+            for list in lists {
+                guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM playlist WHERE id=?", arguments: [list.id]),
+                      var saved = try? JSONDecoder().decode(Playlist.self, from: data),
+                      saved.kind == "local", saved.title == list.title else {
+                    throw APIError.unavailable("歌单已变化，请返回重新选择。")
+                }
+                let before = try SyncEngine.playlistState(list.id, in: db)
+                saved.title = prefix + saved.title
+                try db.execute(sql: "UPDATE playlist SET title=?,payload=? WHERE id=?",
+                               arguments: [saved.title, try JSONEncoder().encode(saved), list.id])
+                try SyncEngine.capturePlaylist(list.id, before: before, library: self, db: db)
+            }
+        }
+    }
+
     public func renamePlaylist(_ id: String, title: String, summary: String? = nil) throws {
         try pool.write { db in
             let before = try SyncEngine.playlistState(id, in: db)

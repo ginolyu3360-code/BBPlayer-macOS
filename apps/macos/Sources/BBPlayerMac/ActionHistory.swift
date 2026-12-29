@@ -4,6 +4,15 @@ struct ActionHistory: Codable {
     static let key = "quick-action-history-v1"
     var uses: [String] = []
     var pins: [String] = []
+    var aliases: [String: String]?
+
+    func recent(from actions: [QuickAction]) -> [QuickAction] {
+        var seen = Set<String>()
+        return Array(uses.compactMap { id in
+            guard seen.insert(id).inserted else { return nil as QuickAction? }
+            return actions.first { $0.id == id }
+        }.prefix(10))
+    }
 
     init() {}
     init(data: Data) {
