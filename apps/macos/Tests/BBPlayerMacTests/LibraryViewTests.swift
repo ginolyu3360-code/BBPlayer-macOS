@@ -423,6 +423,60 @@ final class LibraryViewTests: XCTestCase {
         XCTAssertTrue(model.tracks.isEmpty)
     }
 
+    @MainActor func testHomeShelvesScrollWithoutHorizontalIndicators() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try AppModel(dataRoot: root)
+        defer { model.shutdown() }
+        let tracks = (1...8).map {
+            Track(bvid: "shelf\($0)", title: "Track \($0)", artist: "Fixture", duration: 1_200)
+        }
+        for track in tracks {
+            try model.database.checkpointHistory(id: track.id, track: track, started: Date(), listened: 90, completed: false)
+            try model.database.saveResume(trackID: track.id, position: 90, rate: 1)
+        }
+        model.loadSection()
+        await settle(model)
+        let suite = "home-shelves-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var layout = HomeLayout()
+        layout.hidden = Set(HomeSection.allCases).subtracting([.recent, .resume])
+        defaults.set(layout.data, forKey: HomeLayout.key)
+        let host = NSHostingView(rootView: RootView(model: model).defaultAppStorage(defaults))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 820, height: 780),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func horizontalScrollViews(_ view: NSView) -> [NSScrollView] {
+            var matches = view.subviews.flatMap { horizontalScrollViews($0) }
+            if let scroll = view as? NSScrollView, let document = scroll.documentView,
+               (60...260).contains(scroll.contentSize.height),
+               document.frame.width > scroll.contentSize.width + 120 {
+                matches.append(scroll)
+            }
+            return matches
+        }
+        var shelves: [NSScrollView] = []
+        for _ in 0..<50 {
+            host.layoutSubtreeIfNeeded()
+            shelves = horizontalScrollViews(host)
+            if shelves.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(shelves.count, 2)
+        for shelf in shelves {
+            XCTAssertFalse(shelf.hasHorizontalScroller)
+            let clip = shelf.contentView
+            var target = clip.bounds
+            target.origin.x += 120
+            clip.scroll(to: clip.constrainBoundsRect(target).origin)
+            shelf.reflectScrolledClipView(clip)
+            XCTAssertGreaterThan(clip.bounds.minX, 0)
+        }
+    }
+
     @MainActor func testCandidateListRespectsSystemScrollerStyle() throws {
         _ = NSApplication.shared
         let tracks = (1...24).map {

@@ -114,7 +114,7 @@ struct ResumeStrip<Actions: View>: View {
     let play: (Track) -> Void
 
     var body: some View {
-        ScrollView(.horizontal) {
+        ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 12) {
                 ForEach(tracks) { track in
                     ResumeCard(track: track, position: positions[track.id] ?? 0) { play(track) }
@@ -122,10 +122,8 @@ struct ResumeStrip<Actions: View>: View {
                         .contextMenu { actions(track) }
                 }
             }
-            .padding(.bottom, 5)
-            .background { OverlayScroller() }
         }
-        .frame(height: 96)
+        .frame(height: 86)
     }
 }
 

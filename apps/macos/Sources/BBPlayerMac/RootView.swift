@@ -879,7 +879,7 @@ struct RootView: View {
                 }
                 if history { Button("查看历史") { navigate(.history) }.buttonStyle(.borderless) }
             }
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                         HomeTrackCard(model: model, track: track, width: size, current: model.player.currentTrack?.id == track.id) {
@@ -888,7 +888,7 @@ struct RootView: View {
                         }
                         .contextMenu { shelfActions(track) }
                     }
-                }.padding(.bottom, 6).background { OverlayScroller() }
+                }
             }.frame(height: size + 54)
         }
     }
